@@ -7,6 +7,7 @@ import com.mizan.app.data.repository.MizanRepository
 import com.mizan.app.domain.model.CalorieLightStatus
 import com.mizan.app.domain.model.ConnectionMode
 import com.mizan.app.domain.model.DailyDashboard
+import com.mizan.app.domain.model.DayHistoryItem
 import com.mizan.app.domain.model.MealEntry
 import com.mizan.app.domain.model.Sex
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.temporal.TemporalAdjusters
 
 data class DashboardUiState(
@@ -142,6 +144,14 @@ class DashboardViewModel(
 
     fun consumeSnackbar() {
         _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    suspend fun loadMonthHistory(yearMonth: YearMonth): Map<LocalDate, DayHistoryItem> {
+        return runCatching {
+            val endDate = yearMonth.atEndOfMonth()
+            val history = repository.getHistory(endDate = endDate, days = yearMonth.lengthOfMonth())
+            history.days.associateBy { it.logDate }
+        }.getOrDefault(emptyMap())
     }
 
     class Factory(private val repository: MizanRepository) : ViewModelProvider.Factory {

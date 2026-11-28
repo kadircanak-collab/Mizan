@@ -78,9 +78,9 @@ enum class GoalType(val apiValue: String, val labelTr: String) {
 
 enum class MealType(val apiValue: String, val labelTr: String) {
     BREAKFAST("breakfast", "Sabah"),
+    SNACK("snack", "Ara Öğün"),
     LUNCH("lunch", "Öğle"),
-    DINNER("dinner", "Akşam"),
-    SNACK("snack", "Ara Öğün");
+    DINNER("dinner", "Akşam");
 
     companion object {
         fun fromApi(value: String?): MealType =

@@ -37,8 +37,6 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -52,7 +50,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +77,7 @@ import com.mizan.app.domain.util.TurkishFormatter
 import com.mizan.app.ui.components.CalorieLightHeroCard
 import com.mizan.app.ui.components.CompositeDishCard
 import com.mizan.app.ui.components.MacroPill
+import com.mizan.app.ui.components.MizanCalendarDialog
 import com.mizan.app.ui.components.MizanLoadingSkeleton
 import com.mizan.app.ui.components.OfflineStatusChip
 import com.mizan.app.ui.components.SimpleFoodCard
@@ -90,9 +88,7 @@ import com.mizan.app.ui.screens.addmeal.AddMealViewModel
 import com.mizan.app.ui.theme.LocalMizanColors
 import com.mizan.app.ui.theme.MizanShapeTokens
 import kotlinx.coroutines.launch
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneOffset
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -425,38 +421,14 @@ fun DashboardScreen(
         )
     }
 
-    // Material 3 Date Picker Dialog
+    // Custom Calendar Dialog with logged-day dot + green check / red over-target status
     if (showDatePicker) {
-        val initialMillis = state.selectedDate
-            .atStartOfDay(ZoneOffset.UTC)
-            .toInstant()
-            .toEpochMilli()
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { millis ->
-                            val picked = Instant.ofEpochMilli(millis)
-                                .atZone(ZoneOffset.UTC)
-                                .toLocalDate()
-                            viewModel.selectDate(picked)
-                        }
-                        showDatePicker = false
-                    },
-                ) {
-                    Text("Seç")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text("Vazgeç")
-                }
-            },
-        ) {
-            DatePicker(state = datePickerState)
-        }
+        MizanCalendarDialog(
+            selectedDate = state.selectedDate,
+            loadMonthHistory = viewModel::loadMonthHistory,
+            onSelectDate = viewModel::selectDate,
+            onDismiss = { showDatePicker = false },
+        )
     }
 }
 
