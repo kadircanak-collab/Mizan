@@ -1,0 +1,28 @@
+# Local secrets & database
+local.properties
+*.db
+*.sqlite
+*.sqlite3
+.env
+
+# Python / Backend
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / IDE
+.DS_Store
+Thumbs.db

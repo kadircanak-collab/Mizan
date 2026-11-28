@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mizan — Günlük Beslenme ve Kalori Takibi</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <h1 class="brand-title">Mizan</h1>
+        <span id="monthLabel" class="brand-month">Kasım 2026</span>
+      </div>
+      <div class="top-actions">
+        <button id="themeToggleBtn" class="icon-btn" type="button" title="Tema Değiştir" aria-label="Tema Değiştir">
+          <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="hidden">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <button id="openProfileBtn" class="icon-btn" type="button" title="Profil ve BMR Hedefleri" aria-label="Profil ve Hedefler">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Dashboard -->
+    <main class="main-content">
+      <div id="errorBanner" class="error-banner hidden">
+        <span id="errorBannerText">Günlük veriler yüklenemedi.</span>
+        <button id="retryDashboardBtn" type="button">Yeniden Dene</button>
+      </div>
+
+      <!-- 7-Day Weekly Date Strip -->
+      <section class="week-strip-wrap" aria-label="Haftalık tarih seçici">
+        <button id="prevWeekBtn" class="week-nav-btn" type="button" aria-label="Önceki hafta">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </button>
+        <div id="weekStrip" class="week-strip"></div>
+        <button id="nextWeekBtn" class="week-nav-btn" type="button" aria-label="Sonraki hafta">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        </button>
+      </section>
+
+      <!-- Hero Card: Kalori Işığı & Hedef Barı -->
+      <section id="heroCard" class="hero-card" aria-label="Kalori Işığı ve Günlük Hedef">
+        <div class="hero-top">
+          <div class="calorie-orb" aria-hidden="true">
+            <div class="calorie-orb-glow"></div>
+            <div class="calorie-orb-core"></div>
+          </div>
+          <div class="hero-numbers">
+            <div class="hero-kcal-line">
+              <span id="heroConsumed" class="hero-consumed tnum">0</span>
+              <span id="heroTarget" class="hero-target tnum">/ 2.195 kcal</span>
+            </div>
+            <div id="heroFeedback" class="hero-feedback">Güne başlamaya hazırsın</div>
+          </div>
+          <span id="heroBadge" class="status-pill">Yeni Gün</span>
+        </div>
+
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div id="heroProgressFill" class="progress-fill"></div>
+          <div id="heroTargetNotch" class="progress-target-notch"></div>
+        </div>
+
+        <div class="macro-row">
+          <div class="macro-col">
+            <div class="macro-head">
+              <span class="macro-label">Protein</span>
+              <span id="macroProteinVal" class="macro-val tnum">0 / 137g</span>
+            </div>
+            <div class="macro-bar-track"><div id="macroProteinBar" class="macro-bar-fill protein" style="width:0%"></div></div>
+          </div>
+          <div class="macro-col">
+            <div class="macro-head">
+              <span class="macro-label">Karb</span>
+              <span id="macroCarbsVal" class="macro-val tnum">0 / 247g</span>
+            </div>
+            <div class="macro-bar-track"><div id="macroCarbsBar" class="macro-bar-fill carbs" style="width:0%"></div></div>
+          </div>
+          <div class="macro-col">
+            <div class="macro-head">
+              <span class="macro-label">Yağ</span>
+              <span id="macroFatVal" class="macro-val tnum">0 / 73g</span>
+            </div>
+            <div class="macro-bar-track"><div id="macroFatBar" class="macro-bar-fill fat" style="width:0%"></div></div>
+          </div>
+        </div>
+
+        <hr class="hero-divider" />
+
+        <button id="openMicroHistoryBtn" class="micro-link-row" type="button">
+          <span class="micro-link-left">
+            <span class="micro-spark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2L12 2z"/></svg>
+            </span>
+            Günlük 8 Mikro Besin Özeti
+          </span>
+          <span class="micro-link-right tnum">
+            <span id="heroMicroPreview">Lif %0 • Demir %0</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </span>
+        </button>
+      </section>
+
+      <!-- 4 Meal Sections -->
+      <div id="mealSectionsContainer" style="display:flex;flex-direction:column;gap:18px;"></div>
+    </main>
+
+    <!-- Extended FAB -->
+    <div class="fab-wrap">
+      <button id="fabAddMealBtn" class="fab-btn" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        Öğün Ekle
+      </button>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       MODAL 1: Hibrit Öğün Ekleme (Hızlı Yaz / Manuel Ekle / Tariflerim)
+       =================================================================== -->
+  <div id="addMealModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="addMealTitle">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 id="addMealTitle" class="sheet-title">Öğün Ekle</h2>
+          <div id="addMealDateSub" class="sheet-subtitle"></div>
+        </div>
+        <button class="sheet-close-btn" type="button" data-close-modal="addMealModal" aria-label="Kapat">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <!-- Meal Slot Selector -->
+        <div id="addMealSlotChips" class="slot-chips">
+          <button type="button" class="chip-btn" data-slot="breakfast">Sabah</button>
+          <button type="button" class="chip-btn" data-slot="lunch">Öğle</button>
+          <button type="button" class="chip-btn" data-slot="dinner">Akşam</button>
+          <button type="button" class="chip-btn" data-slot="snack">Ara Öğün</button>
+        </div>
+
+        <!-- 3-Tab Switcher -->
+        <div class="segmented-tabs">
+          <button type="button" class="seg-tab is-active" data-add-tab="nlp">Hızlı Yaz</button>
+          <button type="button" class="seg-tab" data-add-tab="manual">Manuel Ekle</button>
+          <button type="button" class="seg-tab" data-add-tab="templates">Tariflerim</button>
+        </div>
+
+        <!-- TAB 1: Hızlı Yaz (Turkish NLP + Recipe DB + Gemini AI) -->
+        <div id="tabNlp" style="display:flex;flex-direction:column;gap:12px;">
+          <div>
+            <label class="field-label" for="nlpInput">Ne yedin? Doğal Türkçe ile yaz:</label>
+            <textarea id="nlpInput" class="textarea" placeholder="Örn: Etli kuru fasulyeli yemekten bir tabak yedim, veya Sucuklu yumurta: 2 yumurta, 50g sucuk, 1 yk yağ"></textarea>
+          </div>
+          <div class="example-chips">
+            <button type="button" class="example-chip" data-nlp-example="Etli kuru fasulyeli yemekten bir tabak yedim">Etli kuru fasulye (1 tabak)</button>
+            <button type="button" class="example-chip" data-nlp-example="Sucuklu yumurta: 2 yumurta, 50g sucuk, 1 yk zeytinyağı">Sucuklu yumurta (3 malzeme)</button>
+            <button type="button" class="example-chip" data-nlp-example="Yarım tabak karnıyarık ve 1 kase cacık yedim">Karnıyarık &amp; cacık</button>
+            <button type="button" class="example-chip" data-nlp-example="40g beyaz peynir ve 6 adet siyah zeytin">40g beyaz peynir &amp; 6 zeytin</button>
+          </div>
+          <div class="ai-bar-row">
+            <label class="ai-toggle-label">
+              <input id="nlpUseAiToggle" type="checkbox" />
+              <span>✨ Gemini AI ile tahmin et</span>
+            </label>
+            <button id="nlpOpenAiSettingsBtn" type="button" class="ai-status-link">API Anahtarı Ekle</button>
+          </div>
+          <button id="nlpAnalyzeBtn" type="button" class="btn-primary">Analiz Et</button>
+
+          <div id="nlpAiNoteBox" class="ai-note-box hidden"></div>
+          <div id="nlpUnrecognizedBox" class="warning-box hidden"></div>
+          <div id="nlpPreviewArea" style="display:flex;flex-direction:column;gap:10px;"></div>
+          <label id="nlpSaveTemplateRow" class="switch-row hidden">
+            <span>Tariflerime kaydet</span>
+            <input id="nlpSaveTemplateToggle" type="checkbox" />
+          </label>
+          <button id="nlpConfirmBtn" type="button" class="btn-primary hidden">Günlüğe Ekle</button>
+        </div>
+
+        <!-- TAB 2: Manuel Ekle (Tekil Besin / Bileşik Yemek) -->
+        <div id="tabManual" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="segmented-tabs cols-2">
+            <button type="button" class="seg-tab is-active" data-manual-mode="simple">Tekil Besin</button>
+            <button type="button" class="seg-tab" data-manual-mode="composite">Bileşik Yemek</button>
+          </div>
+
+          <!-- Manual Mode A: Tekil Besin -->
+          <div id="manualSimplePane" style="display:flex;flex-direction:column;gap:10px;">
+            <input id="simpleSearchInput" class="input" type="search" placeholder="Besin ara (ör. beyaz peynir, yumurta, zeytin)..." />
+            <div id="simpleSearchResults" class="search-list"></div>
+
+            <div id="simpleSelectedPanel" class="preview-card hidden">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div id="simpleSelectedThumb" class="food-thumb"></div>
+                <div style="flex:1;min-width:0;">
+                  <div id="simpleSelectedName" class="meal-card-name"></div>
+                  <div id="simpleSelectedCalPreview" class="meal-card-sub tnum"></div>
+                </div>
+              </div>
+              <div class="inline-qty-row">
+                <input id="simpleQtyInput" class="input tnum" type="number" step="any" min="0.1" value="1" />
+                <select id="simpleUnitSelect" class="select"></select>
+                <span id="simpleGramsLabel" class="meal-card-sub tnum" style="white-space:nowrap;"></span>
+              </div>
+              <div id="simpleMacroPreview" class="macro-pills"></div>
+              <button id="simpleAddConfirmBtn" type="button" class="btn-primary">Günlüğe Ekle</button>
+            </div>
+          </div>
+
+          <!-- Manual Mode B: Bileşik Yemek -->
+          <div id="manualCompositePane" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+            <div>
+              <label class="field-label" for="compDishName">Yemek Adı</label>
+              <input id="compDishName" class="input" type="text" placeholder="Örn: Benim Sucuklu Yumurtam, Menemen..." />
+            </div>
+            <div id="compIngredientsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <div>
+              <label class="field-label" for="compIngSearch">Malzeme Ara ve Ekle</label>
+              <input id="compIngSearch" class="input" type="search" placeholder="Yumurta, sucuk, zeytinyağı..." />
+            </div>
+            <div id="compIngSearchResults" class="search-list"></div>
+            <div id="compTotalSummary" class="preview-card hidden"></div>
+            <label class="switch-row">
+              <span>Tariflerime kaydet</span>
+              <input id="compSaveTemplateToggle" type="checkbox" />
+            </label>
+            <button id="compAddConfirmBtn" type="button" class="btn-primary" disabled>Günlüğe Ekle</button>
+          </div>
+        </div>
+
+        <!-- TAB 3: Tariflerim -->
+        <div id="tabTemplates" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+          <input id="templateSearchInput" class="input" type="search" placeholder="Kayıtlı tariflerinde ara..." />
+          <div id="templatesList" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       MODAL 2: Tekil Besin Detay & Düzenleme Sheet
+       =================================================================== -->
+  <div id="foodDetailModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="foodDetailTitle">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <div id="detailThumb" class="food-thumb lg"></div>
+          <div>
+            <h2 id="foodDetailTitle" class="sheet-title">Besin</h2>
+            <div id="detailSubKcal" class="sheet-subtitle tnum">0 kcal</div>
+          </div>
+        </div>
+        <button class="sheet-close-btn" type="button" data-close-modal="foodDetailModal" aria-label="Kapat">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <span class="field-label" style="margin:0;">Miktar (<span id="detailUnitLabel">g</span>)</span>
+          <div class="stepper-box">
+            <button id="detailMinusBtn" class="step-btn" type="button" aria-label="Azalt">&minus;</button>
+            <input id="detailQtyInput" class="input tnum" type="number" step="any" min="0.1" style="width:92px;text-align:center;" />
+            <button id="detailPlusBtn" class="step-btn" type="button" aria-label="Artır">+</button>
+          </div>
+        </div>
+        <div class="macro-boxes-3">
+          <div class="macro-box p"><div id="detailP" class="macro-box-val tnum">0g</div><div class="macro-box-lbl">Protein</div></div>
+          <div class="macro-box c"><div id="detailC" class="macro-box-val tnum">0g</div><div class="macro-box-lbl">Karbonhidrat</div></div>
+          <div class="macro-box f"><div id="detailF" class="macro-box-val tnum">0g</div><div class="macro-box-lbl">Yağ</div></div>
+        </div>
+        <div class="dish-micros-box">
+          <div class="dish-micros-title">8 Temel Mikro Besin</div>
+          <div id="detailMicrosGrid" class="micro-grid-2x4 tnum"></div>
+        </div>
+      </div>
+      <div class="sheet-footer">
+        <button id="detailDeleteBtn" type="button" class="btn-outline danger">Sil</button>
+        <button id="detailUpdateBtn" type="button" class="btn-primary">Güncelle</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       MODAL 3: Profil & BMR / TDEE / Kalori Açığı Kurulumu
+       =================================================================== -->
+  <div id="profileModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 id="profileModalTitle" class="sheet-title">Profil ve Hedefler</h2>
+          <div class="sheet-subtitle">Mifflin-St Jeor BMR &amp; Günlük Kalori Açığı</div>
+        </div>
+        <button class="sheet-close-btn" type="button" data-close-modal="profileModal" aria-label="Kapat">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <!-- Live Target Preview Card -->
+        <div class="live-target-card">
+          <div class="live-target-eyebrow">GÜNLÜK HEDEF KALORİ</div>
+          <div id="profPreviewTarget" class="live-target-val tnum">2.195 kcal</div>
+          <div class="metrics-3col">
+            <div><div class="metric-cell-label">BMR (Bazal)</div><div id="profPreviewBmr" class="metric-cell-val tnum">1.739</div></div>
+            <div><div class="metric-cell-label">TDEE (İhtiyaç)</div><div id="profPreviewTdee" class="metric-cell-val tnum">2.695</div></div>
+            <div><div class="metric-cell-label">Günlük Açık</div><div id="profPreviewDeficit" class="metric-cell-val tnum">-500</div></div>
+          </div>
+          <div id="profPreviewMacros" class="meal-card-sub tnum">Protein 137g • Karb 247g • Yağ 73g</div>
+          <div id="profSafetyWarn" class="warning-box hidden"></div>
+        </div>
+
+        <!-- Sex -->
+        <div>
+          <span class="field-label">Biyolojik Cinsiyet</span>
+          <div class="segmented-tabs cols-2">
+            <button type="button" class="seg-tab" data-sex="female">Kadın</button>
+            <button type="button" class="seg-tab is-active" data-sex="male">Erkek</button>
+          </div>
+        </div>
+
+        <!-- Age / Height / Weight -->
+        <div class="body-metrics-grid">
+          <div>
+            <label class="field-label" for="profAge">Yaş (yıl)</label>
+            <input id="profAge" class="input tnum" type="number" min="13" max="120" value="28" />
+          </div>
+          <div>
+            <label class="field-label" for="profHeight">Boy (cm)</label>
+            <input id="profHeight" class="input tnum" type="number" step="0.5" min="100" max="250" value="175" />
+          </div>
+          <div>
+            <label class="field-label" for="profWeight">Kilo (kg)</label>
+            <input id="profWeight" class="input tnum" type="number" step="0.1" min="30" max="300" value="78" />
+          </div>
+        </div>
+
+        <!-- Activity Level -->
+        <div>
+          <span class="field-label">Günlük Aktivite Seviyesi</span>
+          <div id="activityOptions" class="activity-list">
+            <button type="button" class="activity-option" data-activity="sedentary">
+              <div><div class="activity-name">Hareketsiz (1.2x)</div><div class="activity-desc">Masa başı çalışma, düzenli egzersiz yok</div></div>
+              <span class="radio-dot"></span>
+            </button>
+            <button type="button" class="activity-option" data-activity="light">
+              <div><div class="activity-name">Hafif Aktif (1.375x)</div><div class="activity-desc">Haftada 1–3 gün hafif yürüyüş veya egzersiz</div></div>
+              <span class="radio-dot"></span>
+            </button>
+            <button type="button" class="activity-option is-active" data-activity="moderate">
+              <div><div class="activity-name">Orta Aktif (1.55x)</div><div class="activity-desc">Haftada 3–5 gün düzenli orta tempolu spor</div></div>
+              <span class="radio-dot"></span>
+            </button>
+            <button type="button" class="activity-option" data-activity="active">
+              <div><div class="activity-name">Çok Aktif (1.725x)</div><div class="activity-desc">Haftada 6–7 gün yoğun antrenman veya hareketli iş</div></div>
+              <span class="radio-dot"></span>
+            </button>
+            <button type="button" class="activity-option" data-activity="very_active">
+              <div><div class="activity-name">Ekstra Aktif (1.9x)</div><div class="activity-desc">Günde çift antrenman veya yüksek fiziksel efor</div></div>
+              <span class="radio-dot"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Calorie Deficit Presets & Slider -->
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <span class="field-label" style="margin:0;">Hedef Kalori Açığı</span>
+            <span id="profDeficitBadge" class="status-pill tnum" style="background:var(--primary-container);color:var(--on-primary-container);">-500 kcal/gün</span>
+          </div>
+          <div class="slot-chips" style="margin-bottom:10px;">
+            <button type="button" class="chip-btn" data-deficit="0">Koruma (0)</button>
+            <button type="button" class="chip-btn" data-deficit="300">-300</button>
+            <button type="button" class="chip-btn is-active" data-deficit="500">-500</button>
+            <button type="button" class="chip-btn" data-deficit="700">-700</button>
+          </div>
+          <input id="profDeficitSlider" class="range-slider" type="range" min="0" max="1000" step="50" value="500" />
+          <div id="profWeeklyEst" class="meal-card-sub tnum" style="margin-top:6px;">Tahmini haftalık değişim: ~0,45 kg / hafta</div>
+        </div>
+
+        <!-- Yapay Zeka (Gemini API) Ayarları -->
+        <div class="ai-settings-card" id="aiSettingsSection">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div style="font-size:14px;font-weight:700;">✨ Yapay Zeka (Gemini API)</div>
+              <div id="aiCacheCountLabel" class="meal-card-sub">Her türlü karışık yemeği ve tarifi otomatik hesaplar</div>
+            </div>
+            <span id="aiStatusBadge" class="status-pill">Anahtar Yok</span>
+          </div>
+          <div>
+            <label class="field-label" for="aiApiKeyInput">Gemini API Anahtarı (<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--primary);">ücretsiz al</a>)</label>
+            <input id="aiApiKeyInput" class="input" type="password" placeholder="AIza... anahtarını buraya yapıştır" autocomplete="off" />
+          </div>
+          <div>
+            <label class="field-label" for="aiModelSelect">Model</label>
+            <select id="aiModelSelect" class="select" style="width:100%;">
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Önerilen — En Hızlı)</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash (Dengeli)</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Gelişmiş)</option>
+              <option value="gemini-flash-latest">gemini-flash-latest (Otomatik Güncel)</option>
+            </select>
+          </div>
+          <label class="switch-row">
+            <span>Google Arama destekli kalori tahmini</span>
+            <input id="aiGroundingToggle" type="checkbox" checked />
+          </label>
+          <div style="display:flex;gap:8px;">
+            <button id="aiTestBtn" type="button" class="btn-outline" style="flex:1;">Bağlantıyı Test Et</button>
+            <button id="aiSaveBtn" type="button" class="btn-primary" style="flex:1;height:44px;">AI Kaydet</button>
+          </div>
+          <div id="aiTestResultBox" class="ai-note-box hidden"></div>
+        </div>
+      </div>
+      <div class="sheet-footer">
+        <button id="saveProfileBtn" type="button" class="btn-primary">Değişiklikleri Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       MODAL 4: Mikro Besin & 7 Günlük Geçmiş Özeti
+       =================================================================== -->
+  <div id="microHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="microHistoryTitle">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 id="microHistoryTitle" class="sheet-title">Mikro Besin &amp; 7 Günlük Geçmiş</h2>
+          <div id="microHistoryDateSub" class="sheet-subtitle"></div>
+        </div>
+        <button class="sheet-close-btn" type="button" data-close-modal="microHistoryModal" aria-label="Kapat">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <div class="history-card">
+          <div class="history-head">
+            <span style="font-size:15px;font-weight:600;">Son 7 Gün</span>
+            <span id="historyOnTargetBadge" class="status-pill tnum">0/7 gün hedefte</span>
+          </div>
+          <div id="historySelectedSummary" class="meal-card-sub tnum"></div>
+          <div id="historyChartArea" class="chart-area"></div>
+        </div>
+
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <h3 style="margin:0;font-size:15px;font-weight:600;">Günlük 8 Temel Mikro Besin</h3>
+          <span class="meal-card-sub">Cinsiyete özel günlük referans</span>
+        </div>
+        <div id="microCardsList" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

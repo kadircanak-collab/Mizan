@@ -1,0 +1,506 @@
+package com.mizan.app.data.remote
+
+import com.google.gson.Gson
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.mizan.app.data.local.CachedAiRecipeRecord
+import com.mizan.app.data.local.PreferencesManager
+import com.mizan.app.domain.calculator.MetabolismCalculator
+import com.mizan.app.domain.model.AiSettings
+import com.mizan.app.domain.model.AiTestResult
+import com.mizan.app.domain.model.NutritionTotals
+import com.mizan.app.domain.model.ParsedIngredientPreview
+import com.mizan.app.domain.model.ParsedMealPreview
+import com.mizan.app.domain.util.TurkishFormatter
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.round
+
+data class DirectGeminiParseResult(
+    val meals: List<ParsedMealPreview>,
+    val source: String, // "gemini" | "ai_cache"
+    val aiNoteTr: String,
+)
+
+/**
+ * Direct on-device Gemini REST client with persistent local recipe caching.
+ * Allows Mizan on physical Android phones (Honor 400) to estimate any mixed Turkish or
+ * international dish over Wi-Fi / 4G / 5G without needing a PC backend server.
+ */
+class DirectGeminiService(
+    private val prefs: PreferencesManager? = null,
+) {
+    private val gson = Gson()
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val memoryCache: MutableMap<String, CachedAiRecipeRecord> =
+        prefs?.loadAiRecipeCache() ?: mutableMapOf()
+
+    fun isConfigured(): Boolean = !prefs?.getAiApiKey().isNullOrBlank()
+
+    fun getSettings(): AiSettings {
+        val key = prefs?.getAiApiKey()
+        return AiSettings(
+            configured = !key.isNullOrBlank(),
+            maskedApiKey = maskApiKey(key),
+            model = prefs?.getAiModel() ?: PreferencesManager.DEFAULT_GEMINI_MODEL,
+            enableSearchGrounding = prefs?.isAiSearchGroundingEnabled() ?: false,
+            cachedRecipesCount = synchronized(memoryCache) { memoryCache.size },
+        )
+    }
+
+    fun updateSettings(
+        apiKey: String? = null,
+        model: String? = null,
+        enableSearchGrounding: Boolean? = null,
+    ): AiSettings {
+        if (apiKey != null) prefs?.saveAiApiKey(apiKey)
+        if (!model.isNullOrBlank()) prefs?.saveAiModel(model)
+        if (enableSearchGrounding != null) prefs?.setAiSearchGroundingEnabled(enableSearchGrounding)
+        return getSettings()
+    }
+
+    fun parseWithGemini(
+        userText: String,
+        bypassCache: Boolean = false,
+    ): DirectGeminiParseResult? {
+        val normKey = normalizeCacheKey(userText)
+        if (!bypassCache && normKey.isNotEmpty()) {
+            val cached = synchronized(memoryCache) { memoryCache[normKey] }
+            if (cached != null && cached.meals.isNotEmpty()) {
+                return DirectGeminiParseResult(
+                    meals = cached.meals,
+                    source = "ai_cache",
+                    aiNoteTr = cached.aiNoteTr,
+                )
+            }
+        }
+
+        val apiKey = prefs?.getAiApiKey() ?: return null
+        val configuredModel = prefs.getAiModel()
+        val useSearch = prefs.isAiSearchGroundingEnabled()
+
+        val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
+        var responseJson: String? = null
+        var usedModel = configuredModel
+
+        for (modelName in candidateModels) {
+            usedModel = modelName
+            val (code, body) = executeGenerateCall(apiKey, modelName, userText, useSearch)
+            if (code == 200 && body != null) {
+                responseJson = body
+                if (modelName != configuredModel) {
+                    prefs.saveAiModel(modelName)
+                }
+                break
+            }
+            // Retry without Google Search grounding if unsupported/rate-limited on free tier
+            if (useSearch && code in setOf(400, 403, 429)) {
+                val (retryCode, retryBody) = executeGenerateCall(apiKey, modelName, userText, useSearch = false)
+                if (retryCode == 200 && retryBody != null) {
+                    responseJson = retryBody
+                    if (modelName != configuredModel) {
+                        prefs.saveAiModel(modelName)
+                    }
+                    break
+                }
+            }
+            if (code in setOf(401, 403)) {
+                return null
+            }
+        }
+
+        val rawResponse = responseJson ?: return null
+        val textContent = extractCandidateText(rawResponse)
+        val parsedObj = extractJsonObject(textContent) ?: return null
+        val mealsArray = parsedObj.getAsJsonArray("meals") ?: return null
+        val meals = convertMeals(mealsArray)
+        if (meals.isEmpty()) return null
+
+        val aiNote = parsedObj.get("ai_note_tr")?.takeIf { !it.isJsonNull }?.asString?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "Gemini AI ($usedModel) tarafından standart porsiyon ve malzemelere göre tahmin edildi. Onaylamadan önce düzenleyebilirsin."
+
+        if (normKey.isNotEmpty()) {
+            synchronized(memoryCache) {
+                memoryCache[normKey] = CachedAiRecipeRecord(aiNoteTr = aiNote, meals = meals)
+                prefs.saveAiRecipeCache(memoryCache)
+            }
+        }
+
+        return DirectGeminiParseResult(
+            meals = meals,
+            source = "gemini",
+            aiNoteTr = aiNote,
+        )
+    }
+
+    fun testConnection(): AiTestResult {
+        val apiKey = prefs?.getAiApiKey()
+        val configuredModel = prefs?.getAiModel() ?: PreferencesManager.DEFAULT_GEMINI_MODEL
+        if (apiKey.isNullOrBlank()) {
+            return AiTestResult(
+                ok = false,
+                model = configuredModel,
+                messageTr = "Gemini API anahtarı henüz girilmedi. aistudio.google.com/apikey adresinden ücretsiz anahtar alıp kaydedebilirsin.",
+            )
+        }
+
+        val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
+        var lastCode: Int? = null
+        var lastErr: String? = null
+
+        val pingPayload = gson.toJson(
+            mapOf(
+                "contents" to listOf(
+                    mapOf("role" to "user", "parts" to listOf(mapOf("text" to "Sadece OK yaz.")))
+                ),
+                "generationConfig" to mapOf("maxOutputTokens" to 32, "temperature" to 0.0),
+            )
+        )
+
+        for (modelName in candidateModels) {
+            try {
+                val url = buildGenerateUrl(modelName, apiKey)
+                val req = Request.Builder()
+                    .url(url)
+                    .post(pingPayload.toRequestBody(jsonMediaType))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    lastCode = resp.code
+                    if (resp.code == 200) {
+                        if (modelName != configuredModel) {
+                            prefs.saveAiModel(modelName)
+                        }
+                        return AiTestResult(
+                            ok = true,
+                            model = modelName,
+                            messageTr = "Gemini bağlantısı başarılı! ($modelName)",
+                        )
+                    }
+                    if (resp.code in setOf(401, 403)) {
+                        return AiTestResult(
+                            ok = false,
+                            model = modelName,
+                            messageTr = "API anahtarı geçersiz veya yetkisiz. Lütfen anahtarı kontrol et.",
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = e.localizedMessage ?: e.javaClass.simpleName
+            }
+        }
+
+        return when (lastCode) {
+            429 -> AiTestResult(
+                ok = false,
+                model = configuredModel,
+                messageTr = "Gemini kullanım limitine ulaşıldı (429). Bir süre sonra tekrar dene.",
+            )
+            null -> AiTestResult(
+                ok = false,
+                model = configuredModel,
+                messageTr = "İnternet veya Gemini sunucusuna bağlanılamadı: ${lastErr ?: "Bilinmeyen hata"}",
+            )
+            else -> AiTestResult(
+                ok = false,
+                model = configuredModel,
+                messageTr = "Gemini API geçici olarak yanıt vermedi (HTTP $lastCode).",
+            )
+        }
+    }
+
+    private fun executeGenerateCall(
+        apiKey: String,
+        modelName: String,
+        userText: String,
+        useSearch: Boolean,
+    ): Pair<Int, String?> {
+        return try {
+            val genConfig = mutableMapOf<String, Any>(
+                "temperature" to 0.2,
+                "maxOutputTokens" to 4096,
+            )
+            val bodyMap = mutableMapOf<String, Any>(
+                "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to SYSTEM_PROMPT))),
+                "contents" to listOf(
+                    mapOf(
+                        "role" to "user",
+                        "parts" to listOf(
+                            mapOf(
+                                "text" to "Kullanıcı öğün girişi: \"$userText\"\n" +
+                                    "Bu girişi analiz et ve sadece geçerli JSON formatında kalori, " +
+                                    "makro ve 8 mikro besin dökümü döndür."
+                            )
+                        ),
+                    )
+                ),
+                "generationConfig" to genConfig,
+            )
+            if (useSearch) {
+                bodyMap["tools"] = listOf(mapOf("google_search" to emptyMap<String, Any>()))
+            } else {
+                genConfig["responseMimeType"] = "application/json"
+            }
+
+            val req = Request.Builder()
+                .url(buildGenerateUrl(modelName, apiKey))
+                .post(gson.toJson(bodyMap).toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                resp.code to resp.body?.string()
+            }
+        } catch (_: Exception) {
+            -1 to null
+        }
+    }
+
+    private fun buildGenerateUrl(modelName: String, apiKey: String): String {
+        val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
+        return "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$encodedKey"
+    }
+
+    private fun extractCandidateText(rawResponse: String): String {
+        return runCatching {
+            val root = JsonParser.parseString(rawResponse).asJsonObject
+            val candidates = root.getAsJsonArray("candidates") ?: return ""
+            if (candidates.size() == 0) return ""
+            val content = candidates[0].asJsonObject.getAsJsonObject("content") ?: return ""
+            val parts = content.getAsJsonArray("parts") ?: return ""
+            buildString {
+                for (p in parts) {
+                    val txt = p.asJsonObject.get("text")?.takeIf { !it.isJsonNull }?.asString
+                    if (!txt.isNullOrBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(txt)
+                    }
+                }
+            }.trim()
+        }.getOrDefault("")
+    }
+
+    private fun extractJsonObject(raw: String): JsonObject? {
+        var cleaned = raw.trim()
+        if (cleaned.startsWith("```")) {
+            cleaned = cleaned.replace(Regex("""^```(?:json)?\s*""", RegexOption.IGNORE_CASE), "")
+            cleaned = cleaned.replace(Regex("""\s*```$"""), "")
+        }
+        runCatching {
+            val el = JsonParser.parseString(cleaned)
+            if (el.isJsonObject) return el.asJsonObject
+        }
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            return runCatching {
+                val el = JsonParser.parseString(cleaned.substring(start, end + 1))
+                if (el.isJsonObject) el.asJsonObject else null
+            }.getOrNull()
+        }
+        return null
+    }
+
+    private fun convertMeals(array: Iterable<JsonElement>): List<ParsedMealPreview> {
+        val result = mutableListOf<ParsedMealPreview>()
+        for (el in array) {
+            if (!el.isJsonObject) continue
+            val obj = el.asJsonObject
+            val name = obj.optString("name").trim()
+            if (name.isEmpty()) continue
+
+            var isComposite = obj.optBoolean("is_composite", false)
+            var iconKey = sanitizeIconKey(obj.optString("icon_key"), name)
+            val quantity = max(0.1, round(obj.optDouble("quantity", 1.0) * 100.0) / 100.0)
+            val unit = obj.optString("unit").ifBlank { if (isComposite) "tabak" else "porsiyon" }
+            var grams = max(1.0, round(obj.optDouble("grams", 200.0) * 10.0) / 10.0)
+
+            val ingredients = mutableListOf<ParsedIngredientPreview>()
+            val rawIngs = obj.get("ingredients")?.takeIf { it.isJsonArray }?.asJsonArray
+            if (isComposite && rawIngs != null) {
+                for (ingEl in rawIngs) {
+                    if (!ingEl.isJsonObject) continue
+                    val ingObj = ingEl.asJsonObject
+                    val ingName = ingObj.optString("name").trim()
+                    if (ingName.isEmpty()) continue
+                    val ingIcon = sanitizeIconKey(ingObj.optString("icon_key"), ingName)
+                    val ingQty = max(0.1, round(ingObj.optDouble("quantity", 1.0) * 100.0) / 100.0)
+                    val ingUnit = ingObj.optString("unit").ifBlank { "g" }
+                    val ingGrams = max(1.0, round(ingObj.optDouble("grams", ingQty) * 10.0) / 10.0)
+                    val ingNutrition = parseNutrition(ingObj.get("nutrition"))
+                    ingredients.add(
+                        ParsedIngredientPreview(
+                            foodItemId = null,
+                            name = ingName,
+                            iconKey = ingIcon,
+                            quantity = ingQty,
+                            unit = ingUnit,
+                            grams = ingGrams,
+                            confidence = 0.85,
+                            nutrition = ingNutrition,
+                        )
+                    )
+                }
+            }
+
+            val nutrition = if (isComposite && ingredients.isNotEmpty()) {
+                grams = round(ingredients.sumOf { it.grams } * 10.0) / 10.0
+                if (iconKey == "ic_food_default") {
+                    iconKey = ingredients.firstOrNull { it.iconKey != "ic_food_oil" }?.iconKey ?: iconKey
+                }
+                MetabolismCalculator.sumNutrition(ingredients.map { it.nutrition })
+            } else {
+                isComposite = false
+                parseNutrition(obj.get("nutrition"))
+            }
+
+            result.add(
+                ParsedMealPreview(
+                    name = name,
+                    isComposite = isComposite,
+                    iconKey = iconKey,
+                    foodItemId = null,
+                    quantity = quantity,
+                    unit = unit,
+                    grams = grams,
+                    confidence = 0.85,
+                    nutrition = nutrition,
+                    ingredients = ingredients,
+                )
+            )
+        }
+        return result
+    }
+
+    private fun parseNutrition(el: JsonElement?): NutritionTotals {
+        if (el == null || !el.isJsonObject) return NutritionTotals.ZERO
+        val obj = el.asJsonObject
+        return MetabolismCalculator.roundNutrition(
+            NutritionTotals(
+                calories = max(0.0, obj.optDouble("calories", 0.0)),
+                proteinG = max(0.0, obj.optDouble("protein_g", 0.0)),
+                carbsG = max(0.0, obj.optDouble("carbs_g", 0.0)),
+                fatG = max(0.0, obj.optDouble("fat_g", 0.0)),
+                fiberG = max(0.0, obj.optDouble("fiber_g", 0.0)),
+                sugarG = max(0.0, obj.optDouble("sugar_g", 0.0)),
+                sodiumMg = max(0.0, obj.optDouble("sodium_mg", 0.0)),
+                calciumMg = max(0.0, obj.optDouble("calcium_mg", 0.0)),
+                ironMg = max(0.0, obj.optDouble("iron_mg", 0.0)),
+                vitaminCMg = max(0.0, obj.optDouble("vitamin_c_mg", 0.0)),
+                vitaminDMcg = max(0.0, obj.optDouble("vitamin_d_mcg", 0.0)),
+                vitaminB12Mcg = max(0.0, obj.optDouble("vitamin_b12_mcg", 0.0)),
+            )
+        )
+    }
+
+    private fun sanitizeIconKey(raw: String, name: String): String {
+        if (raw in ALLOWED_ICON_KEYS) return raw
+        val norm = TurkishFormatter.normalizeTurkish(name)
+        return when {
+            norm.contains("yumurta") || norm.contains("menemen") || norm.contains("omlet") -> "ic_food_egg"
+            norm.contains("peynir") -> "ic_food_cheese"
+            norm.contains("zeytin") -> "ic_food_olive"
+            norm.contains("yogurt") || norm.contains("sut") || norm.contains("ayran") -> "ic_food_dairy"
+            norm.contains("cay") || norm.contains("kahve") || norm.contains("su") -> "ic_food_drink"
+            norm.contains("et") || norm.contains("tavuk") || norm.contains("kofte") || norm.contains("kebap") || norm.contains("balik") -> "ic_food_meat"
+            norm.contains("salata") || norm.contains("sebze") || norm.contains("domates") || norm.contains("patlican") -> "ic_food_vegetable"
+            norm.contains("elma") || norm.contains("muz") || norm.contains("meyve") -> "ic_food_fruit"
+            norm.contains("yag") -> "ic_food_oil"
+            norm.contains("ekmek") || norm.contains("pilav") || norm.contains("makarna") || norm.contains("borek") || norm.contains("pide") -> "ic_food_bread"
+            else -> "ic_food_default"
+        }
+    }
+
+    private fun normalizeCacheKey(text: String): String =
+        TurkishFormatter.normalizeTurkish(text)
+            .replace(Regex("""[^a-z0-9\s.,]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(250)
+
+    private fun JsonObject.optString(key: String): String =
+        get(key)?.takeIf { !it.isJsonNull }?.asString ?: ""
+
+    private fun JsonObject.optBoolean(key: String, default: Boolean): Boolean =
+        runCatching { get(key)?.takeIf { !it.isJsonNull }?.asBoolean ?: default }.getOrDefault(default)
+
+    private fun JsonObject.optDouble(key: String, default: Double): Double =
+        runCatching { get(key)?.takeIf { !it.isJsonNull }?.asDouble ?: default }.getOrDefault(default)
+
+    companion object {
+        val FALLBACK_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+        )
+
+        private val ALLOWED_ICON_KEYS = setOf(
+            "ic_food_cheese", "ic_food_olive", "ic_food_egg", "ic_food_bread",
+            "ic_food_vegetable", "ic_food_fruit", "ic_food_dairy", "ic_food_drink",
+            "ic_food_meat", "ic_food_oil", "ic_food_default",
+        )
+
+        fun maskApiKey(key: String?): String? {
+            val k = key?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (k.length <= 8) "****" else "${k.take(4)}...${k.takeLast(4)}"
+        }
+
+        private const val SYSTEM_PROMPT = """Sen uzman bir Türk diyetisyen ve beslenme veritabanı asistanısın.
+Kullanıcı Türkçe olarak yediği yemeği, tarifi veya öğünü doğal dille anlatacak (örn. "etli kuru fasulyeli yemekten bir tabak yedim", "1 porsiyon beyran çorbası", "yarım tabak hamsili pilav").
+
+Görevin:
+1. Kullanıcının yediği yemek(ler)i tanımla ve her biri için gerçekçi, bilimsel (USDA / TürKomp / Türk mutfağı standart porsiyonları) kalori, makro ve 8 mikro besin değerini hesapla.
+2. Ev yemeği, tencere yemeği, restoran yemeği veya birden fazla malzemeden oluşan her yemeği `is_composite: true` yap ve içindeki gerçekçi malzemeleri (`ingredients`) gramaj + birim + makro + 8 mikro besin değerleriyle tek tek dök.
+   - Örnek porsiyon rehberi: 1 normal tabak tencere yemeği ~250-280g, 1 küçük tabak ~180g, 1 büyük tabak ~330g, 1 kepçe ~120g, 1 kase çorba ~220-250g.
+3. Peynir, zeytin, meyve, çay gibi tek bileşenli besinler için `is_composite: false` ve `ingredients: []` döndür.
+4. `icon_key` SADECE şu 11 değerden biri olmalıdır:
+   ic_food_cheese, ic_food_olive, ic_food_egg, ic_food_bread, ic_food_vegetable, ic_food_fruit, ic_food_dairy, ic_food_drink, ic_food_meat, ic_food_oil, ic_food_default.
+5. YANITIN YALNIZCA GEÇERLİ JSON OLMALIDIR (markdown açıklaması veya ekstra metin ekleme).
+
+JSON şeması:
+{
+  "ai_note_tr": "Kısa Türkçe açıklama (örn: Standart 1 tabak ev yapımı tarife göre tahmin edildi.)",
+  "meals": [
+    {
+      "name": "Etli Kuru Fasulye",
+      "is_composite": true,
+      "icon_key": "ic_food_meat",
+      "quantity": 1.0,
+      "unit": "tabak",
+      "grams": 275.0,
+      "nutrition": {
+        "calories": 395.0, "protein_g": 31.2, "carbs_g": 41.8, "fat_g": 11.4,
+        "fiber_g": 10.6, "sugar_g": 3.8, "sodium_mg": 380.0, "calcium_mg": 155.0,
+        "iron_mg": 7.65, "vitamin_c_mg": 5.5, "vitamin_d_mcg": 0.06, "vitamin_b12_mcg": 1.44
+      },
+      "ingredients": [
+        {
+          "name": "Kuru Fasulye (Haşlanmış)",
+          "icon_key": "ic_food_bread",
+          "quantity": 150.0,
+          "unit": "g",
+          "grams": 150.0,
+          "nutrition": {
+            "calories": 208.5, "protein_g": 14.6, "carbs_g": 37.7, "fat_g": 0.8,
+            "fiber_g": 9.5, "sugar_g": 0.6, "sodium_mg": 3.0, "calcium_mg": 135.0,
+            "iron_mg": 5.55, "vitamin_c_mg": 0.0, "vitamin_d_mcg": 0.0, "vitamin_b12_mcg": 0.0
+          }
+        }
+      ]
+    }
+  ]
+}"""
+    }
+}
