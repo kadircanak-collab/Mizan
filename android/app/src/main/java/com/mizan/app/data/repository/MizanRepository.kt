@@ -28,6 +28,7 @@ import com.mizan.app.domain.model.MealType
 import com.mizan.app.domain.model.MetabolismMetrics
 import com.mizan.app.domain.model.NutritionTotals
 import com.mizan.app.domain.model.ParseMealResult
+import com.mizan.app.domain.model.ParsedIngredientPreview
 import com.mizan.app.domain.model.SavedMealTemplate
 import com.mizan.app.domain.model.Sex
 import com.mizan.app.domain.model.UserProfile
@@ -225,50 +226,109 @@ class MizanRepository(
             _connectionMode.value = ConnectionMode.ONLINE
         }
 
-        // On-device hybrid pipeline:
-        // 1. If user explicitly forces Gemini AI, call DirectGeminiService first
-        // 2. Otherwise try local Turkish recipe DB + deterministic catalog parser first
-        // 3. If anything is unrecognized (e.g. regional/restaurant dishes), fall back to DirectGeminiService
+        // On-device hybrid pipeline (no on/off switch — always the same, predictable order):
+        // 1. Built-in Turkish recipe DB + food catalog (free, instant, offline)
+        // 2. Only the parts the catalog could NOT recognise are sent to Gemini (saves tokens)
+        // 3. Catalog matches + Gemini results are merged into one editable preview
         val aiConfigured = directGeminiService.isConfigured()
-
-        if (useAi == true && aiConfigured) {
-            val aiRes = directGeminiService.parseWithGemini(text, bypassCache = false)
-            if (aiRes != null && aiRes.meals.isNotEmpty()) {
-                return@withContext ParseMealResult(
-                    rawText = text.trim(),
-                    parserSource = aiRes.source,
-                    parsedMeals = aiRes.meals,
-                    unrecognizedItems = emptyList(),
-                    saved = false,
-                    savedMealIds = emptyList(),
-                    aiNoteTr = aiRes.aiNoteTr,
-                    geminiConfigured = true,
-                )
-            }
-        }
-
         val localResult = offlineStore.parseMealText(text)
-        val needsAiFallback = (useAi != false) &&
-            aiConfigured &&
-            (localResult.parsedMeals.isEmpty() || localResult.unrecognizedItems.isNotEmpty())
 
-        if (needsAiFallback) {
-            val aiRes = directGeminiService.parseWithGemini(text, bypassCache = false)
-            if (aiRes != null && aiRes.meals.isNotEmpty()) {
-                return@withContext ParseMealResult(
-                    rawText = text.trim(),
-                    parserSource = aiRes.source,
-                    parsedMeals = aiRes.meals,
-                    unrecognizedItems = emptyList(),
-                    saved = false,
-                    savedMealIds = emptyList(),
-                    aiNoteTr = aiRes.aiNoteTr,
-                    geminiConfigured = true,
-                )
-            }
+        val nothingMatched = localResult.parsedMeals.isEmpty()
+        val hasUnknownParts = localResult.unrecognizedItems.isNotEmpty()
+        if (useAi == false || !aiConfigured || (!nothingMatched && !hasUnknownParts)) {
+            return@withContext localResult.copy(geminiConfigured = aiConfigured)
         }
 
-        localResult.copy(geminiConfigured = aiConfigured)
+        // Explicit "Dish: ing1, ing2" recipe: keep the dish together and let Gemini fill in only
+        // the ingredients the catalog does not know.
+        val explicitRecipe = localResult.parsedMeals.singleOrNull()?.takeIf {
+            it.isComposite && (text.contains(':') || text.trim().endsWith(")"))
+        }
+        val sendWholeText = nothingMatched
+        val aiQuery = if (sendWholeText) text.trim() else localResult.unrecognizedItems.joinToString(", ")
+
+        val aiRes = directGeminiService.parseWithGemini(aiQuery, bypassCache = false)
+        if (aiRes == null || aiRes.meals.isEmpty()) {
+            return@withContext localResult.copy(
+                geminiConfigured = true,
+                aiErrorTr = directGeminiService.lastFailureTr,
+            )
+        }
+
+        if (sendWholeText) {
+            return@withContext ParseMealResult(
+                rawText = text.trim(),
+                parserSource = aiRes.source,
+                parsedMeals = aiRes.meals,
+                unrecognizedItems = emptyList(),
+                saved = false,
+                savedMealIds = emptyList(),
+                aiNoteTr = aiRes.aiNoteTr,
+                geminiConfigured = true,
+                aiUsage = aiRes.usage,
+            )
+        }
+
+        val unknownLabel = localResult.unrecognizedItems.joinToString(", ")
+        val mergedMeals = if (explicitRecipe != null) {
+            val aiIngredients = aiRes.meals.flatMap { meal ->
+                if (meal.isComposite && meal.ingredients.isNotEmpty()) {
+                    meal.ingredients
+                } else {
+                    listOf(
+                        ParsedIngredientPreview(
+                            foodItemId = null,
+                            name = meal.name,
+                            iconKey = meal.iconKey,
+                            quantity = meal.quantity,
+                            unit = meal.unit,
+                            grams = meal.grams,
+                            confidence = meal.confidence,
+                            nutrition = meal.nutrition,
+                        )
+                    )
+                }
+            }
+            val allIngredients = explicitRecipe.ingredients + aiIngredients
+            listOf(
+                explicitRecipe.copy(
+                    ingredients = allIngredients,
+                    grams = Math.round(allIngredients.sumOf { it.grams } * 10.0) / 10.0,
+                    nutrition = MetabolismCalculator.sumNutrition(allIngredients.map { it.nutrition }),
+                )
+            )
+        } else {
+            localResult.parsedMeals + aiRes.meals
+        }
+
+        ParseMealResult(
+            rawText = text.trim(),
+            parserSource = "hybrid",
+            parsedMeals = mergedMeals,
+            unrecognizedItems = emptyList(),
+            saved = false,
+            savedMealIds = emptyList(),
+            aiNoteTr = "Bilinen malzemeler Mizan kataloğundan, katalogda olmayanlar ($unknownLabel) Gemini ile hesaplandı.",
+            geminiConfigured = true,
+            aiUsage = aiRes.usage,
+        )
+    }
+
+    /**
+     * Verifies [apiKey] against Gemini first and only stores it when it works,
+     * so a mistyped key never replaces a working one.
+     */
+    suspend fun saveAndVerifyGeminiKey(apiKey: String): AiTestResult = withContext(Dispatchers.IO) {
+        val cleaned = apiKey.trim()
+        val test = directGeminiService.testConnection(apiKeyOverride = cleaned)
+        if (test.ok) {
+            updateAiSettings(apiKey = cleaned)
+        }
+        test
+    }
+
+    suspend fun removeGeminiKey(): AiSettings = withContext(Dispatchers.IO) {
+        directGeminiService.updateSettings(apiKey = "")
     }
 
     suspend fun getAiSettings(): AiSettings = withFallback(

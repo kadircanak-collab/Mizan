@@ -23,10 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,9 +53,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,9 +83,14 @@ import com.mizan.app.data.remote.AppUpdateChecker
 import com.mizan.app.data.remote.UpdateUiState
 import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.ActivityLevel
+import com.mizan.app.domain.model.AiUsageStats
 import com.mizan.app.domain.model.MetabolismMetrics
 import com.mizan.app.domain.model.Sex
 import com.mizan.app.domain.util.TurkishFormatter
+import com.mizan.app.ui.components.GeminiKeySetupDialog
+import com.mizan.app.ui.components.GeminiLinks
+import com.mizan.app.ui.components.formatTokens
+import com.mizan.app.ui.components.formatUsd
 import com.mizan.app.ui.theme.LocalMizanColors
 import com.mizan.app.ui.theme.MizanShapeTokens
 import kotlinx.coroutines.launch
@@ -132,11 +142,23 @@ fun ProfileScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.refreshAiSettings()
+    }
+
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             viewModel.clearError()
         }
+    }
+
+    if (state.showGeminiSetupDialog) {
+        GeminiKeySetupDialog(
+            status = state.geminiSetupStatus,
+            onVerify = viewModel::verifyAndSaveGeminiKey,
+            onDismiss = viewModel::dismissGeminiSetupDialog,
+        )
     }
 
     Scaffold(
@@ -304,16 +326,16 @@ fun ProfileScreen(
                 GeminiAiSettingsCard(
                     configured = state.aiConfigured,
                     maskedKey = state.aiMaskedKey,
-                    apiKeyInput = state.aiApiKeyInput,
+                    modelName = state.aiModel,
                     searchGrounding = state.aiSearchGrounding,
                     cachedRecipesCount = state.aiCachedRecipesCount,
-                    isSaving = state.isSavingAi,
+                    usage = state.aiUsage,
                     isTesting = state.isTestingAi,
                     statusMessage = state.aiStatusMessage,
-                    onApiKeyChange = viewModel::onAiApiKeyChange,
+                    onOpenSetup = viewModel::openGeminiSetupDialog,
                     onSearchGroundingChange = viewModel::onAiSearchGroundingChange,
-                    onSave = viewModel::saveAiSettings,
                     onTest = viewModel::testAiSettings,
+                    onRemoveKey = viewModel::removeGeminiKey,
                 )
             }
 
@@ -907,19 +929,20 @@ private fun GeminiImportFolderCard(
 private fun GeminiAiSettingsCard(
     configured: Boolean,
     maskedKey: String?,
-    apiKeyInput: String,
+    modelName: String,
     searchGrounding: Boolean,
     cachedRecipesCount: Int,
-    isSaving: Boolean,
+    usage: AiUsageStats,
     isTesting: Boolean,
     statusMessage: String?,
-    onApiKeyChange: (String) -> Unit,
+    onOpenSetup: () -> Unit,
     onSearchGroundingChange: (Boolean) -> Unit,
-    onSave: () -> Unit,
     onTest: () -> Unit,
+    onRemoveKey: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(configured) { mutableStateOf(!configured) }
     val mizanColors = LocalMizanColors.current
+    val uriHandler = LocalUriHandler.current
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -944,15 +967,15 @@ private fun GeminiAiSettingsCard(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Yapay Zeka (Gemini API)",
+                        text = "Yapay Zeka (Gemini)",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = if (configured) {
-                            "Aktif (${maskedKey.orEmpty()}) • $cachedRecipesCount tarif önbellekte"
+                            "Bağlı (${maskedKey.orEmpty()}) • $cachedRecipesCount tarif önbellekte"
                         } else {
-                            "Anahtar ekle: karışık yemekleri otomatik hesapla"
+                            "Katalogda olmayan yemekler için ücretsiz bağla (1 dk)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (configured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -973,72 +996,203 @@ private fun GeminiAiSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text(
-                        text = "Telefon üzerinden doğrudan Gemini API'ye bağlanır. İstersen kendi anahtarını aistudio.google.com/apikey adresinden alıp güncelleyebilirsin.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = apiKeyInput,
-                        onValueChange = onApiKeyChange,
-                        label = { Text("Gemini API Anahtarı") },
-                        placeholder = { Text("AQ... veya AIza...") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        shape = MizanShapeTokens.Input,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+
+                    if (!configured) {
                         Text(
-                            text = "Google Arama destekli tahmin",
+                            text = "Sesli veya yazılı eklediğin yemek önce Mizan kataloğunda aranır (ücretsiz). " +
+                                "Katalogda yoksa kendi ücretsiz Google Gemini anahtarınla otomatik hesaplanır.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Switch(
-                            checked = searchGrounding,
-                            onCheckedChange = onSearchGroundingChange,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = onTest,
-                            enabled = !isTesting && !isSaving,
-                            shape = MizanShapeTokens.Input,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (isTesting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                            }
-                            Text("Test Et", style = MaterialTheme.typography.labelSmall)
-                        }
                         Button(
-                            onClick = onSave,
-                            enabled = !isSaving && !isTesting,
-                            shape = MizanShapeTokens.Input,
-                            modifier = Modifier.weight(1f),
+                            onClick = onOpenSetup,
+                            shape = MizanShapeTokens.Button,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            if (isSaving) {
-                                CircularProgressIndicator(
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Adım Adım Bağla (Ücretsiz)", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { runCatching { uriHandler.openUri(GeminiLinks.CREATE_KEY) } },
+                                shape = MizanShapeTokens.Input,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
                                     modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("AI Studio'yu Aç", style = MaterialTheme.typography.labelSmall)
                             }
-                            Text("Kaydet", style = MaterialTheme.typography.labelSmall)
+                            OutlinedButton(
+                                onClick = { runCatching { uriHandler.openUri(GeminiLinks.PRICING) } },
+                                shape = MizanShapeTokens.Input,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Ücret & Kota Bilgisi", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    } else {
+                        // Usage & Quota Summary Box
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Token Kullanımı ($modelName)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                Text(
+                                    text = "Bugün: ${usage.todayRequests} istek • ${formatTokens(usage.todayTokens)} token",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Bu ay: ${usage.monthRequests} istek • ${formatTokens(usage.monthTokens)} token " +
+                                        "(ücretli katmanda ≈ ${formatUsd(usage.monthEstimatedCostUsd)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "Ücretsiz katmanda $0 ödersin; kalan günlük kotanı Google AI Studio panelinden takip edebilirsin.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { runCatching { uriHandler.openUri(GeminiLinks.USAGE) } },
+                                        shape = MizanShapeTokens.Input,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Kalan Kotamı Gör", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { runCatching { uriHandler.openUri(GeminiLinks.PRICING) } },
+                                        shape = MizanShapeTokens.Input,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Fiyatlar", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Google Arama destekli tahmin",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Ek kota tüketebilir; kişisel kullanımda kapalı önerilir.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = searchGrounding,
+                                onCheckedChange = onSearchGroundingChange,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onTest,
+                                enabled = !isTesting,
+                                shape = MizanShapeTokens.Input,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (isTesting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text("Test Et", style = MaterialTheme.typography.labelSmall)
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenSetup,
+                                enabled = !isTesting,
+                                shape = MizanShapeTokens.Input,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Anahtarı Değiştir", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        TextButton(
+                            onClick = onRemoveKey,
+                            enabled = !isTesting,
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "API Anahtarını Kaldır",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
+
                     if (!statusMessage.isNullOrBlank()) {
                         Text(
                             text = statusMessage,

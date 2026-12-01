@@ -6,9 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.mizan.app.data.repository.MizanRepository
 import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.ActivityLevel
+import com.mizan.app.domain.model.AiUsageStats
 import com.mizan.app.domain.model.ConnectionMode
 import com.mizan.app.domain.model.MetabolismMetrics
 import com.mizan.app.domain.model.Sex
+import com.mizan.app.ui.components.GeminiKeySetupStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,13 +46,14 @@ data class ProfileUiState(
     // Gemini AI settings
     val aiConfigured: Boolean = false,
     val aiMaskedKey: String? = null,
-    val aiApiKeyInput: String = "",
     val aiModel: String = "gemini-3.5-flash-lite",
     val aiSearchGrounding: Boolean = false,
     val aiCachedRecipesCount: Int = 0,
+    val aiUsage: AiUsageStats = AiUsageStats(),
     val aiStatusMessage: String? = null,
-    val isSavingAi: Boolean = false,
     val isTestingAi: Boolean = false,
+    val showGeminiSetupDialog: Boolean = false,
+    val geminiSetupStatus: GeminiKeySetupStatus = GeminiKeySetupStatus(),
 ) {
     val isFormValid: Boolean
         get() = ageError == null && heightError == null && weightError == null && previewMetrics != null
@@ -75,6 +78,10 @@ class ProfileViewModel(
         loadAiSettings()
     }
 
+    fun refreshAiSettings() {
+        loadAiSettings()
+    }
+
     private fun loadAiSettings() {
         viewModelScope.launch {
             runCatching { repository.getAiSettings() }.onSuccess { ai ->
@@ -85,6 +92,7 @@ class ProfileViewModel(
                         aiModel = ai.model,
                         aiSearchGrounding = ai.enableSearchGrounding,
                         aiCachedRecipesCount = ai.cachedRecipesCount,
+                        aiUsage = ai.usage,
                     )
                 }
             }
@@ -211,68 +219,84 @@ class ProfileViewModel(
         }
     }
 
-    fun onAiApiKeyChange(raw: String) {
-        _uiState.update { it.copy(aiApiKeyInput = raw, aiStatusMessage = null) }
-    }
-
-    fun onAiSearchGroundingChange(enabled: Boolean) {
-        _uiState.update { it.copy(aiSearchGrounding = enabled, aiStatusMessage = null) }
-    }
-
-    fun saveAiSettings() {
-        val s = _uiState.value
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSavingAi = true, aiStatusMessage = null) }
-            val result = repository.updateAiSettings(
-                apiKey = s.aiApiKeyInput.trim().takeIf { it.isNotEmpty() },
-                model = s.aiModel,
-                enableSearchGrounding = s.aiSearchGrounding,
+    fun openGeminiSetupDialog() {
+        _uiState.update {
+            it.copy(
+                showGeminiSetupDialog = true,
+                geminiSetupStatus = GeminiKeySetupStatus(),
             )
-            _uiState.update { cur ->
-                result.fold(
-                    onSuccess = { ai ->
-                        cur.copy(
-                            isSavingAi = false,
-                            aiConfigured = ai.configured,
-                            aiMaskedKey = ai.maskedApiKey,
-                            aiApiKeyInput = "",
-                            aiModel = ai.model,
-                            aiSearchGrounding = ai.enableSearchGrounding,
-                            aiCachedRecipesCount = ai.cachedRecipesCount,
-                            aiStatusMessage = "Gemini AI ayarları kaydedildi!",
-                        )
-                    },
-                    onFailure = {
-                        cur.copy(
-                            isSavingAi = false,
-                            aiStatusMessage = "Sunucuya ulaşılamadı. Ayarlar kaydedilemedi.",
-                        )
-                    },
+        }
+    }
+
+    fun dismissGeminiSetupDialog() {
+        _uiState.update {
+            it.copy(
+                showGeminiSetupDialog = false,
+                geminiSetupStatus = GeminiKeySetupStatus(),
+            )
+        }
+    }
+
+    fun verifyAndSaveGeminiKey(apiKey: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    geminiSetupStatus = GeminiKeySetupStatus(isVerifying = true),
+                    aiStatusMessage = null,
+                )
+            }
+            val result = repository.saveAndVerifyGeminiKey(apiKey)
+            if (result.ok) {
+                loadAiSettings()
+                _uiState.update {
+                    it.copy(
+                        geminiSetupStatus = GeminiKeySetupStatus(
+                            isVerifying = false,
+                            message = result.messageTr,
+                            success = true,
+                        ),
+                        aiStatusMessage = "Gemini bağlandı! (${result.model})",
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        geminiSetupStatus = GeminiKeySetupStatus(
+                            isVerifying = false,
+                            message = result.messageTr,
+                            success = false,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeGeminiKey() {
+        viewModelScope.launch {
+            val updated = repository.removeGeminiKey()
+            _uiState.update {
+                it.copy(
+                    aiConfigured = updated.configured,
+                    aiMaskedKey = updated.maskedApiKey,
+                    aiCachedRecipesCount = updated.cachedRecipesCount,
+                    aiUsage = updated.usage,
+                    aiStatusMessage = "Gemini API anahtarı kaldırıldı. Mizan yerleşik kataloğu kullanmaya devam eder.",
                 )
             }
         }
     }
 
+    fun onAiSearchGroundingChange(enabled: Boolean) {
+        _uiState.update { it.copy(aiSearchGrounding = enabled, aiStatusMessage = null) }
+        viewModelScope.launch {
+            repository.updateAiSettings(enableSearchGrounding = enabled)
+        }
+    }
+
     fun testAiSettings() {
-        val s = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingAi = true, aiStatusMessage = null) }
-            if (s.aiApiKeyInput.isNotBlank()) {
-                repository.updateAiSettings(
-                    apiKey = s.aiApiKeyInput.trim(),
-                    model = s.aiModel,
-                    enableSearchGrounding = s.aiSearchGrounding,
-                ).onSuccess { ai ->
-                    _uiState.update {
-                        it.copy(
-                            aiConfigured = ai.configured,
-                            aiMaskedKey = ai.maskedApiKey,
-                            aiApiKeyInput = "",
-                            aiCachedRecipesCount = ai.cachedRecipesCount,
-                        )
-                    }
-                }
-            }
             val res = repository.testAiSettings()
             _uiState.update { cur ->
                 res.fold(

@@ -1,5 +1,11 @@
 package com.mizan.app.ui.screens.addmeal
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -25,13 +31,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -62,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -73,7 +83,10 @@ import com.mizan.app.domain.model.FoodItem
 import com.mizan.app.domain.model.MealType
 import com.mizan.app.domain.model.SavedMealTemplate
 import com.mizan.app.domain.util.TurkishFormatter
+import com.mizan.app.ui.components.AiUsageFooter
 import com.mizan.app.ui.components.FoodIconBadge
+import com.mizan.app.ui.components.GeminiKeySetupDialog
+import com.mizan.app.ui.components.GeminiLinks
 import com.mizan.app.ui.components.MacroPill
 import com.mizan.app.ui.components.MicroNutrientMiniGrid
 import com.mizan.app.ui.theme.LocalMizanColors
@@ -108,6 +121,14 @@ fun AddMealBottomSheet(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val mizanColors = LocalMizanColors.current
+
+    if (state.showGeminiSetupDialog) {
+        GeminiKeySetupDialog(
+            status = state.geminiSetupStatus,
+            onVerify = viewModel::verifyAndSaveGeminiKey,
+            onDismiss = viewModel::dismissGeminiSetupDialog,
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -274,7 +295,7 @@ private fun SegmentedTabRow(
 }
 
 // =========================================================================
-// TAB 1: HIZLI YAZ (Natural Language Input & Live Editable Preview)
+// TAB 1: SESLİ YAZ (Voice & Natural Language Input — Catalog first, Gemini fallback)
 // =========================================================================
 
 @Composable
@@ -286,7 +307,34 @@ private fun QuickNaturalLanguageTab(
 ) {
     val mizanColors = LocalMizanColors.current
     val haptics = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
     val totalParsedKcal = state.parsedMeals.sumOf { it.totalNutrition.calories }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim()
+            if (!spoken.isNullOrBlank()) {
+                viewModel.onVoiceTextRecognized(spoken)
+            }
+        }
+    }
+
+    fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "tr-TR")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ne yediğini veya tarifini söyle...")
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            viewModel.onVoiceError("Bu cihazda sesli tanıma servisi bulunamadı. Yemeği yazarak da ekleyebilirsin.")
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -299,14 +347,93 @@ private fun QuickNaturalLanguageTab(
                 onValueChange = viewModel::onNlInputChange,
                 placeholder = {
                     Text(
-                        text = "Ne yedin? Örn: Etli kuru fasulyeli yemekten bir tabak yedim veya Sucuklu yumurta: 2 yumurta, 50g sucuk, 1 yk yağ",
+                        text = "Söyle veya yaz: \"1 tabak etli kuru fasulye\" ya da \"Sucuklu yumurta: 2 yumurta, 50g sucuk, 1 yk yağ\"",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                },
+                trailingIcon = {
+                    if (state.nlInput.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.onNlInputChange("") }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Temizle",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 },
                 minLines = 3,
                 maxLines = 5,
                 shape = MizanShapeTokens.Input,
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // Primary Action Row: Voice Input + Analyze (no Gemini on/off toggle)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        startVoiceInput()
+                    },
+                    enabled = !state.isParsing,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = MizanShapeTokens.Button,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sesli Söyle", style = MaterialTheme.typography.labelLarge)
+                }
+
+                Button(
+                    onClick = { viewModel.analyzeNaturalLanguage() },
+                    enabled = state.nlInput.isNotBlank() && !state.isParsing,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = MizanShapeTokens.Button,
+                ) {
+                    if (state.isParsing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Hesaplanıyor...", style = MaterialTheme.typography.labelLarge)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Analiz Et", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
+        // Subtle explanation of automatic catalog -> Gemini flow
+        item {
+            Text(
+                text = if (state.geminiConfigured) {
+                    "Önce Mizan kataloğu taranır (ücretsiz); katalogda olmayanlar Gemini ile otomatik hesaplanır."
+                } else {
+                    "Önce Mizan kataloğu taranır. Katalogda olmayan yemekler için ücretsiz Gemini bağlayabilirsin."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
@@ -332,80 +459,13 @@ private fun QuickNaturalLanguageTab(
             }
         }
 
-        // Gemini AI toggle row
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Gemini AI ile tahmin et",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (state.geminiConfigured) "Gemini aktif • bilinmeyen tarifleri hesaplar" else "Yerleşik Türk tarifleri aktif (Gemini Profil'den eklenir)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = state.useAi,
-                        onCheckedChange = viewModel::toggleUseAi,
-                    )
-                }
-            }
-        }
-
-        // Analyze Button
-        item {
-            Button(
-                onClick = { viewModel.analyzeNaturalLanguage() },
-                enabled = state.nlInput.isNotBlank() && !state.isParsing,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = MizanShapeTokens.Button,
-            ) {
-                if (state.isParsing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        if (state.useAi) "Yapay zeka ile analiz ediliyor..." else "Besin değerleri hesaplanıyor...",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Analiz Et", style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-
         // AI / Recipe Source Info Banner
         val sourceLabel = when (state.parserSource) {
             "gemini" -> "Gemini AI Tahmini"
             "ai_cache" -> "AI Tarif Önbelleği"
             "recipe_db" -> "Yerleşik Türk Tarifi"
-            "hybrid" -> "Karma Analiz"
+            "hybrid" -> "Katalog + Gemini"
+            "offline_deterministic", "deterministic" -> "Mizan Kataloğu"
             else -> null
         }
         if (state.aiNoteTr != null || (state.parsedMeals.isNotEmpty() && sourceLabel != null)) {
@@ -444,7 +504,60 @@ private fun QuickNaturalLanguageTab(
             }
         }
 
-        // Unrecognized warning box
+        // Gemini fallback error card (e.g., quota limit, invalid key, offline)
+        if (!state.aiErrorTr.isNullOrBlank()) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = state.aiErrorTr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (state.aiErrorTr.contains("limit", ignoreCase = true) ||
+                                state.aiErrorTr.contains("kota", ignoreCase = true)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { runCatching { uriHandler.openUri(GeminiLinks.USAGE) } },
+                                    shape = MizanShapeTokens.Input,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Kotayı Gör", style = MaterialTheme.typography.labelSmall)
+                                }
+                            } else if (state.aiErrorTr.contains("anahtar", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = viewModel::openGeminiSetupDialog,
+                                    shape = MizanShapeTokens.Input,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Key,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Anahtarı Güncelle", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Unrecognized warning box (with 1-tap guided Gemini setup when not configured yet)
         if (state.unrecognizedItems.isNotEmpty() || (state.hasAttemptedParse && !state.isParsing && state.parsedMeals.isEmpty())) {
             item {
                 Surface(
@@ -452,29 +565,52 @@ private fun QuickNaturalLanguageTab(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Bazı besinleri tam eşleştiremedik. Miktarları aşağıdan düzenleyebilir veya Manuel Ekle sekmesini kullanabilirsin.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(18.dp),
                             )
-                            if (state.unrecognizedItems.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "Eşleşmeyen: ${state.unrecognizedItems.joinToString(", ")}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = if (!state.geminiConfigured) {
+                                        "Bu yemek Mizan kataloğunda bulunamadı. Ücretsiz Gemini bağlantısıyla her yemeği otomatik hesaplatabilirsin."
+                                    } else {
+                                        "Bazı besinleri tam eşleştiremedik. Miktarları aşağıdan düzenleyebilir veya Manuel Ekle sekmesini kullanabilirsin."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 )
+                                if (state.unrecognizedItems.isNotEmpty()) {
+                                    Text(
+                                        text = "Katalogda bulunmayan: ${state.unrecognizedItems.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                        if (!state.geminiConfigured) {
+                            Button(
+                                onClick = viewModel::openGeminiSetupDialog,
+                                shape = MizanShapeTokens.Input,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Gemini'yi Bağla (Ücretsiz, 1 dk)", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -531,6 +667,17 @@ private fun QuickNaturalLanguageTab(
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
+            }
+        }
+
+        // Token & cost footer (always visible after an analysis so the user knows exact token usage)
+        if (state.hasAttemptedParse && !state.isParsing && (state.parsedMeals.isNotEmpty() || state.aiUsage != null)) {
+            item {
+                AiUsageFooter(
+                    parserSource = state.parserSource,
+                    lastUsage = state.aiUsage,
+                    stats = state.aiUsageStats,
+                )
             }
         }
     }

@@ -1,0 +1,64 @@
+package com.mizan.app.data.remote
+
+import com.mizan.app.domain.model.AiCallUsage
+import com.mizan.app.ui.components.formatUsd
+import com.mizan.app.ui.components.looksLikeGeminiKey
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeminiUsageAndSetupTest {
+
+    @Test
+    fun `looksLikeGeminiKey validates realistic keys and rejects noise`() {
+        assertTrue(looksLikeGeminiKey("AIzaSyD1234567890abcdefghijklmnopqrstuvwx"))
+        assertTrue(looksLikeGeminiKey("  AIzaSyD1234567890abcdefghijklmnopqrstuvwx  "))
+        assertFalse(looksLikeGeminiKey("short"))
+        assertFalse(looksLikeGeminiKey("AIzaSyD1234567890 abcdefghijklmnopqrstuvwx"))
+        assertFalse(looksLikeGeminiKey(""))
+        assertFalse(looksLikeGeminiKey(null))
+    }
+
+    @Test
+    fun `estimateCostUsd computes tier prices per million tokens`() {
+        val liteCost = DirectGeminiService.estimateCostUsd(
+            model = "gemini-3.5-flash-lite",
+            inputTokens = 1_000_000,
+            outputTokens = 1_000_000,
+        )
+        assertEquals(2.80, liteCost, 0.0001)
+
+        val flashCost = DirectGeminiService.estimateCostUsd(
+            model = "gemini-3.5-flash",
+            inputTokens = 1_000_000,
+            outputTokens = 1_000_000,
+        )
+        assertEquals(4.50, flashCost, 0.0001)
+
+        val typicalMealCost = DirectGeminiService.estimateCostUsd(
+            model = "gemini-3.5-flash-lite",
+            inputTokens = 1200,
+            outputTokens = 1500,
+        )
+        assertTrue(typicalMealCost > 0.003 && typicalMealCost < 0.005)
+    }
+
+    @Test
+    fun `AiCallUsage totals input and output tokens`() {
+        val usage = AiCallUsage(
+            model = "gemini-3.5-flash-lite",
+            inputTokens = 1150,
+            outputTokens = 1420,
+            estimatedCostUsd = 0.0039,
+        )
+        assertEquals(2570, usage.totalTokens)
+    }
+
+    @Test
+    fun `formatUsd formats zero, sub-cent, and standard dollar amounts`() {
+        assertEquals("$0", formatUsd(0.0))
+        assertEquals("<$0,01", formatUsd(0.004))
+        assertEquals("$1,25", formatUsd(1.25))
+    }
+}

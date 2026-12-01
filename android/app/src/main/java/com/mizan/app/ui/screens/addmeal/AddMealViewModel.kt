@@ -6,11 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.mizan.app.data.repository.IngredientSubmission
 import com.mizan.app.data.repository.MizanRepository
 import com.mizan.app.domain.calculator.MetabolismCalculator
+import com.mizan.app.domain.model.AiCallUsage
+import com.mizan.app.domain.model.AiUsageStats
 import com.mizan.app.domain.model.FoodItem
 import com.mizan.app.domain.model.MealEntry
 import com.mizan.app.domain.model.MealType
 import com.mizan.app.domain.model.NutritionTotals
 import com.mizan.app.domain.model.SavedMealTemplate
+import com.mizan.app.ui.components.GeminiKeySetupStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +26,7 @@ import java.time.LocalTime
 import kotlin.math.round
 
 enum class AddMealTab(val labelTr: String) {
-    QUICK_NL("Hızlı Yaz"),
+    QUICK_NL("Sesli Yaz"),
     MANUAL("Manuel Ekle"),
     TEMPLATES("Tariflerim"),
 }
@@ -73,12 +76,16 @@ data class AddMealUiState(
     val selectedTab: AddMealTab = AddMealTab.QUICK_NL,
     val editingMealId: Int? = null,
 
-    // Tab 1: Quick Natural Language + Recipe DB + Gemini AI
+    // Tab 1: Voice & Natural Language (Catalog first, Gemini fallback)
     val nlInput: String = "",
-    val useAi: Boolean = false,
     val geminiConfigured: Boolean = false,
     val parserSource: String? = null,
     val aiNoteTr: String? = null,
+    val aiUsage: AiCallUsage? = null,
+    val aiUsageStats: AiUsageStats = AiUsageStats(),
+    val aiErrorTr: String? = null,
+    val showGeminiSetupDialog: Boolean = false,
+    val geminiSetupStatus: GeminiKeySetupStatus = GeminiKeySetupStatus(),
     val mealMultipliers: Map<Int, Double> = emptyMap(),
     val isParsing: Boolean = false,
     val parsedMeals: List<EditableParsedMeal> = emptyList(),
@@ -139,7 +146,12 @@ class AddMealViewModel(
         loadTemplates()
         viewModelScope.launch {
             runCatching { repository.getAiSettings() }.onSuccess { ai ->
-                _uiState.update { it.copy(geminiConfigured = ai.configured) }
+                _uiState.update {
+                    it.copy(
+                        geminiConfigured = ai.configured,
+                        aiUsageStats = ai.usage,
+                    )
+                }
             }
         }
     }
@@ -184,14 +196,76 @@ class AddMealViewModel(
         }
     }
 
-    // --- Tab 1: Natural Language ---
+    // --- Tab 1: Voice & Natural Language ---
 
     fun onNlInputChange(text: String) {
-        _uiState.update { it.copy(nlInput = text, errorMessage = null) }
+        _uiState.update { it.copy(nlInput = text, errorMessage = null, aiErrorTr = null) }
     }
 
-    fun toggleUseAi(enabled: Boolean) {
-        _uiState.update { it.copy(useAi = enabled) }
+    fun onVoiceTextRecognized(spokenText: String) {
+        val cleaned = spokenText.trim()
+        if (cleaned.isEmpty()) return
+        _uiState.update { it.copy(nlInput = cleaned, errorMessage = null, aiErrorTr = null) }
+        analyzeNaturalLanguage()
+    }
+
+    fun onVoiceError(message: String) {
+        _uiState.update { it.copy(errorMessage = message) }
+    }
+
+    fun openGeminiSetupDialog() {
+        _uiState.update {
+            it.copy(
+                showGeminiSetupDialog = true,
+                geminiSetupStatus = GeminiKeySetupStatus(),
+            )
+        }
+    }
+
+    fun dismissGeminiSetupDialog() {
+        _uiState.update {
+            it.copy(
+                showGeminiSetupDialog = false,
+                geminiSetupStatus = GeminiKeySetupStatus(),
+            )
+        }
+    }
+
+    fun verifyAndSaveGeminiKey(apiKey: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(geminiSetupStatus = GeminiKeySetupStatus(isVerifying = true))
+            }
+            val result = repository.saveAndVerifyGeminiKey(apiKey)
+            if (result.ok) {
+                val ai = runCatching { repository.getAiSettings() }.getOrNull()
+                _uiState.update {
+                    it.copy(
+                        geminiConfigured = true,
+                        aiUsageStats = ai?.usage ?: it.aiUsageStats,
+                        aiErrorTr = null,
+                        geminiSetupStatus = GeminiKeySetupStatus(
+                            isVerifying = false,
+                            message = result.messageTr,
+                            success = true,
+                        ),
+                    )
+                }
+                if (_uiState.value.nlInput.isNotBlank()) {
+                    analyzeNaturalLanguage()
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        geminiSetupStatus = GeminiKeySetupStatus(
+                            isVerifying = false,
+                            message = result.messageTr,
+                            success = false,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     fun applyParsedPortionMultiplier(mealUid: Int, multiplier: Double) {
@@ -225,15 +299,23 @@ class AddMealViewModel(
         if (text.isEmpty()) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isParsing = true, errorMessage = null, hasAttemptedParse = true) }
+            _uiState.update {
+                it.copy(
+                    isParsing = true,
+                    errorMessage = null,
+                    aiErrorTr = null,
+                    hasAttemptedParse = true,
+                )
+            }
             runCatching {
                 repository.parseMealText(
                     text = text,
                     logDate = _uiState.value.logDate,
                     mealType = _uiState.value.mealType,
-                    useAi = if (_uiState.value.useAi) true else null,
                 )
             }.onSuccess { result ->
+                val latestUsageStats = runCatching { repository.getAiSettings().usage }
+                    .getOrDefault(_uiState.value.aiUsageStats)
                 val editableMeals = result.parsedMeals.map { meal ->
                     val mealGramsPerUnit = if (meal.quantity > 0.0) meal.grams / meal.quantity else 100.0
                     val mealPer100 = if (meal.grams > 0.0) meal.nutrition.scaledBy(100.0 / meal.grams) else NutritionTotals.ZERO
@@ -272,6 +354,9 @@ class AddMealViewModel(
                         unrecognizedItems = result.unrecognizedItems,
                         parserSource = result.parserSource,
                         aiNoteTr = result.aiNoteTr,
+                        aiUsage = result.aiUsage,
+                        aiUsageStats = latestUsageStats,
+                        aiErrorTr = result.aiErrorTr,
                         geminiConfigured = result.geminiConfigured,
                     )
                 }

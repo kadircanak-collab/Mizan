@@ -7,6 +7,7 @@ import com.google.gson.JsonParser
 import com.mizan.app.data.local.CachedAiRecipeRecord
 import com.mizan.app.data.local.PreferencesManager
 import com.mizan.app.domain.calculator.MetabolismCalculator
+import com.mizan.app.domain.model.AiCallUsage
 import com.mizan.app.domain.model.AiSettings
 import com.mizan.app.domain.model.AiTestResult
 import com.mizan.app.domain.model.NutritionTotals
@@ -26,6 +27,7 @@ data class DirectGeminiParseResult(
     val meals: List<ParsedMealPreview>,
     val source: String, // "gemini" | "ai_cache"
     val aiNoteTr: String,
+    val usage: AiCallUsage? = null, // null for cache hits (no tokens spent)
 )
 
 /**
@@ -57,8 +59,17 @@ class DirectGeminiService(
             model = prefs?.getAiModel() ?: PreferencesManager.DEFAULT_GEMINI_MODEL,
             enableSearchGrounding = prefs?.isAiSearchGroundingEnabled() ?: false,
             cachedRecipesCount = synchronized(memoryCache) { memoryCache.size },
+            usage = prefs?.getAiUsageStats() ?: com.mizan.app.domain.model.AiUsageStats(),
         )
     }
+
+    /**
+     * Turkish, user-facing reason for the most recent failed [parseWithGemini] call
+     * (rate limit, invalid key, no internet...). Null when the last call succeeded.
+     */
+    @Volatile
+    var lastFailureTr: String? = null
+        private set
 
     fun updateSettings(
         apiKey: String? = null,
@@ -75,6 +86,7 @@ class DirectGeminiService(
         userText: String,
         bypassCache: Boolean = false,
     ): DirectGeminiParseResult? {
+        lastFailureTr = null
         val normKey = normalizeCacheKey(userText)
         if (!bypassCache && normKey.isNotEmpty()) {
             val cached = synchronized(memoryCache) { memoryCache[normKey] }
@@ -94,10 +106,12 @@ class DirectGeminiService(
         val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
         var responseJson: String? = null
         var usedModel = configuredModel
+        var lastCode = -1
 
         for (modelName in candidateModels) {
             usedModel = modelName
             val (code, body) = executeGenerateCall(apiKey, modelName, userText, useSearch)
+            lastCode = code
             if (code == 200 && body != null) {
                 responseJson = body
                 if (modelName != configuredModel) {
@@ -108,6 +122,7 @@ class DirectGeminiService(
             // Retry without Google Search grounding if unsupported/rate-limited on free tier
             if (useSearch && code in setOf(400, 403, 429)) {
                 val (retryCode, retryBody) = executeGenerateCall(apiKey, modelName, userText, useSearch = false)
+                lastCode = retryCode
                 if (retryCode == 200 && retryBody != null) {
                     responseJson = retryBody
                     if (modelName != configuredModel) {
@@ -117,16 +132,28 @@ class DirectGeminiService(
                 }
             }
             if (code in setOf(401, 403)) {
+                lastFailureTr = failureMessageFor(code)
                 return null
             }
         }
 
-        val rawResponse = responseJson ?: return null
+        val rawResponse = responseJson ?: run {
+            lastFailureTr = failureMessageFor(lastCode)
+            return null
+        }
+        val usage = extractUsage(rawResponse, usedModel)
+        if (usage != null) {
+            prefs.recordAiUsage(usage.totalTokens, usage.estimatedCostUsd)
+        }
+
         val textContent = extractCandidateText(rawResponse)
-        val parsedObj = extractJsonObject(textContent) ?: return null
-        val mealsArray = parsedObj.getAsJsonArray("meals") ?: return null
-        val meals = convertMeals(mealsArray)
-        if (meals.isEmpty()) return null
+        val parsedObj = extractJsonObject(textContent)
+        val mealsArray = parsedObj?.getAsJsonArray("meals")
+        val meals = mealsArray?.let { convertMeals(it) }.orEmpty()
+        if (parsedObj == null || meals.isEmpty()) {
+            lastFailureTr = "Gemini bu girişten bir yemek çıkaramadı. Daha açık yazmayı dene (örn. \"1 tabak mercimek çorbası\")."
+            return null
+        }
 
         val aiNote = parsedObj.get("ai_note_tr")?.takeIf { !it.isJsonNull }?.asString?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -143,11 +170,36 @@ class DirectGeminiService(
             meals = meals,
             source = "gemini",
             aiNoteTr = aiNote,
+            usage = usage,
         )
     }
 
-    fun testConnection(): AiTestResult {
-        val apiKey = prefs?.getAiApiKey()
+    private fun failureMessageFor(code: Int): String = when (code) {
+        401, 403 -> "Gemini API anahtarı geçersiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını yeniden ekle."
+        429 -> "Gemini kullanım limitine ulaşıldı. Ücretsiz kota dakikalık/günlük olarak yenilenir; biraz sonra tekrar dene."
+        -1 -> "Gemini'ye ulaşılamadı. İnternet bağlantını kontrol et."
+        else -> "Gemini şu an yanıt vermedi (HTTP $code). Biraz sonra tekrar dene."
+    }
+
+    /** Reads `usageMetadata` (prompt + output + thinking tokens) and estimates the cost. */
+    private fun extractUsage(rawResponse: String, model: String): AiCallUsage? = runCatching {
+        val meta = JsonParser.parseString(rawResponse).asJsonObject.getAsJsonObject("usageMetadata")
+            ?: return null
+        fun int(key: String) = meta.get(key)?.takeIf { !it.isJsonNull }?.asInt ?: 0
+        val input = int("promptTokenCount")
+        // Thinking tokens are billed as output tokens.
+        val output = int("candidatesTokenCount") + int("thoughtsTokenCount")
+        AiCallUsage(
+            model = model,
+            inputTokens = input,
+            outputTokens = output,
+            estimatedCostUsd = estimateCostUsd(model, input, output),
+        )
+    }.getOrNull()
+
+    /** Tests [apiKeyOverride] (a key the user has not saved yet) or, if null, the saved key. */
+    fun testConnection(apiKeyOverride: String? = null): AiTestResult {
+        val apiKey = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: prefs?.getAiApiKey()
         val configuredModel = prefs?.getAiModel() ?: PreferencesManager.DEFAULT_GEMINI_MODEL
         if (apiKey.isNullOrBlank()) {
             return AiTestResult(
@@ -181,7 +233,7 @@ class DirectGeminiService(
                     lastCode = resp.code
                     if (resp.code == 200) {
                         if (modelName != configuredModel) {
-                            prefs.saveAiModel(modelName)
+                            prefs?.saveAiModel(modelName)
                         }
                         return AiTestResult(
                             ok = true,
@@ -455,6 +507,19 @@ class DirectGeminiService(
         fun maskApiKey(key: String?): String? {
             val k = key?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             return if (k.length <= 8) "****" else "${k.take(4)}...${k.takeLast(4)}"
+        }
+
+        /**
+         * Approximate paid-tier list prices (USD per 1M tokens). Used only for the
+         * "tahmini maliyet" hint; on the free tier the real cost is $0.
+         */
+        fun estimateCostUsd(model: String, inputTokens: Int, outputTokens: Int): Double {
+            val (inPrice, outPrice) = when {
+                model.contains("lite") -> 0.30 to 2.50
+                model.contains("flash") -> 0.75 to 3.75
+                else -> 1.50 to 7.50
+            }
+            return inputTokens / 1_000_000.0 * inPrice + outputTokens / 1_000_000.0 * outPrice
         }
 
         private const val SYSTEM_PROMPT = """Sen uzman bir Türk diyetisyen ve beslenme veritabanı asistanısın.

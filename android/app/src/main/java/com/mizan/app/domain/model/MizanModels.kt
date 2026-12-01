@@ -357,6 +357,29 @@ data class ParseMealResult(
     val savedMealIds: List<Int>,
     val aiNoteTr: String? = null,
     val geminiConfigured: Boolean = false,
+    /** Token usage of the Gemini call made for this parse (null = no paid call: catalog / cache). */
+    val aiUsage: AiCallUsage? = null,
+    /** Human readable reason when Gemini was needed but could not answer (limit, invalid key, network). */
+    val aiErrorTr: String? = null,
+)
+
+/** Token usage reported by Gemini API `usageMetadata` for a single request. */
+data class AiCallUsage(
+    val model: String,
+    val inputTokens: Int,
+    val outputTokens: Int,
+    val estimatedCostUsd: Double,
+) {
+    val totalTokens: Int get() = inputTokens + outputTokens
+}
+
+/** Locally accumulated Gemini usage counters (Google does not expose remaining quota via the API). */
+data class AiUsageStats(
+    val todayRequests: Int = 0,
+    val todayTokens: Long = 0,
+    val monthRequests: Int = 0,
+    val monthTokens: Long = 0,
+    val monthEstimatedCostUsd: Double = 0.0,
 )
 
 data class AiSettings(
@@ -365,6 +388,7 @@ data class AiSettings(
     val model: String = "gemini-3.5-flash-lite",
     val enableSearchGrounding: Boolean = false,
     val cachedRecipesCount: Int = 0,
+    val usage: AiUsageStats = AiUsageStats(),
 )
 
 data class AiTestResult(

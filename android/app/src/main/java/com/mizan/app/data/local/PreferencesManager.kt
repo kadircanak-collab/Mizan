@@ -8,6 +8,7 @@ import com.mizan.app.BuildConfig
 import com.mizan.app.data.remote.ApiClient
 import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.ActivityLevel
+import com.mizan.app.domain.model.AiUsageStats
 import com.mizan.app.domain.model.GoalType
 import com.mizan.app.domain.model.MealEntry
 import com.mizan.app.domain.model.MealIngredient
@@ -115,6 +116,58 @@ class PreferencesManager(context: Context) {
 
     fun setAiSearchGroundingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AI_SEARCH_GROUNDING, enabled).apply()
+    }
+
+    // --- Gemini usage counters (local, since the API does not report remaining quota) ---
+
+    private data class StoredAiUsage(
+        val day: String = "",
+        val dayRequests: Int = 0,
+        val dayTokens: Long = 0,
+        val month: String = "",
+        val monthRequests: Int = 0,
+        val monthTokens: Long = 0,
+        val monthCostUsd: Double = 0.0,
+    )
+
+    private fun readStoredAiUsage(): StoredAiUsage {
+        val raw = prefs.getString(KEY_AI_USAGE, null) ?: return StoredAiUsage()
+        return runCatching { gson.fromJson(raw, StoredAiUsage::class.java) }.getOrNull() ?: StoredAiUsage()
+    }
+
+    /** Returns counters, rolling over automatically when the day or month changes. */
+    @Synchronized
+    fun getAiUsageStats(today: LocalDate = LocalDate.now()): AiUsageStats {
+        val s = rolledOver(readStoredAiUsage(), today)
+        return AiUsageStats(
+            todayRequests = s.dayRequests,
+            todayTokens = s.dayTokens,
+            monthRequests = s.monthRequests,
+            monthTokens = s.monthTokens,
+            monthEstimatedCostUsd = s.monthCostUsd,
+        )
+    }
+
+    @Synchronized
+    fun recordAiUsage(totalTokens: Int, costUsd: Double, today: LocalDate = LocalDate.now()) {
+        val s = rolledOver(readStoredAiUsage(), today)
+        val updated = s.copy(
+            dayRequests = s.dayRequests + 1,
+            dayTokens = s.dayTokens + totalTokens,
+            monthRequests = s.monthRequests + 1,
+            monthTokens = s.monthTokens + totalTokens,
+            monthCostUsd = s.monthCostUsd + costUsd,
+        )
+        prefs.edit().putString(KEY_AI_USAGE, gson.toJson(updated)).apply()
+    }
+
+    private fun rolledOver(s: StoredAiUsage, today: LocalDate): StoredAiUsage {
+        val day = today.toString()
+        val month = day.take(7)
+        var r = s
+        if (r.month != month) r = r.copy(month = month, monthRequests = 0, monthTokens = 0, monthCostUsd = 0.0)
+        if (r.day != day) r = r.copy(day = day, dayRequests = 0, dayTokens = 0)
+        return r
     }
 
     // --- Watched Gemini Import Folder & Processed Fingerprints ---
@@ -310,6 +363,7 @@ class PreferencesManager(context: Context) {
         private const val KEY_AI_API_KEY = "gemini_api_key_v1"
         private const val KEY_AI_MODEL = "gemini_model_v1"
         private const val KEY_AI_SEARCH_GROUNDING = "gemini_search_grounding_v1"
+        private const val KEY_AI_USAGE = "gemini_usage_v1"
         private const val KEY_WATCHED_FOLDER_URI = "watched_import_folder_uri_v1"
         private const val KEY_WATCHED_FOLDER_LABEL = "watched_import_folder_label_v1"
         private const val KEY_PROCESSED_IMPORTS = "processed_import_fingerprints_v1"
