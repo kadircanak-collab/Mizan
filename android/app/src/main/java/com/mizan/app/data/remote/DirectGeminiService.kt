@@ -19,6 +19,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -39,12 +40,20 @@ data class DirectGeminiParseResult(
 class DirectGeminiService(
     private val prefs: PreferencesManager? = null,
 ) {
+    private data class HttpCallOutcome(
+        val code: Int,
+        val body: String?,
+        val isTimeout: Boolean = false,
+        val errorDetail: String? = null,
+    )
+
     private val gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val memoryCache: MutableMap<String, CachedAiRecipeRecord> =
@@ -111,34 +120,34 @@ class DirectGeminiService(
         val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
         var responseJson: String? = null
         var usedModel = configuredModel
-        var lastCode = -1
+        var lastOutcome = HttpCallOutcome(code = -1, body = null)
 
         for (modelName in candidateModels) {
             usedModel = modelName
-            val (code, body) = executeGenerateCall(apiKey, modelName, userText, useSearch)
-            lastCode = code
-            if (code == 200 && body != null) {
-                responseJson = body
+            var outcome = executeGenerateWithRetries(apiKey, modelName, userText, useSearch)
+            lastOutcome = outcome
+            if (outcome.code == 200 && outcome.body != null) {
+                responseJson = outcome.body
                 break
             }
             // Retry without Google Search grounding if unsupported/rate-limited on free tier
-            if (useSearch && code in setOf(400, 403, 429)) {
-                val (retryCode, retryBody) = executeGenerateCall(apiKey, modelName, userText, useSearch = false)
-                lastCode = retryCode
-                if (retryCode == 200 && retryBody != null) {
-                    responseJson = retryBody
+            if (useSearch && outcome.code in setOf(400, 403, 429)) {
+                outcome = executeGenerateWithRetries(apiKey, modelName, userText, useSearch = false)
+                lastOutcome = outcome
+                if (outcome.code == 200 && outcome.body != null) {
+                    responseJson = outcome.body
                     break
                 }
             }
-            // Stop immediately on auth / quota / paid-tier errors so the user sees why their chosen model failed
-            if (code != 404) {
-                lastFailureTr = failureMessageFor(code, selectedOption)
+            // Stop immediately on non-404 errors so the user gets an accurate reason for their chosen model
+            if (outcome.code != 404) {
+                lastFailureTr = failureMessageFor(outcome, selectedOption)
                 return null
             }
         }
 
         val rawResponse = responseJson ?: run {
-            lastFailureTr = failureMessageFor(lastCode, selectedOption)
+            lastFailureTr = failureMessageFor(lastOutcome, selectedOption)
             return null
         }
         val usage = extractUsage(rawResponse, usedModel)
@@ -175,16 +184,31 @@ class DirectGeminiService(
         )
     }
 
-    private fun failureMessageFor(code: Int, model: GeminiModelOption): String = when {
-        code == 401 -> "Gemini API anahtarı geçersiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını yeniden ekle."
-        code == 403 && !model.isFreeTier ->
-            "${model.displayName} ücretli katman gerektiriyor. Ücretsiz kullanım için model menüsünden Gemini 3.8 Flash seçebilirsin."
-        code == 403 -> "Gemini API anahtarı yetkisiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını kontrol et."
-        code == 429 && !model.isFreeTier ->
-            "${model.displayName} için kota/faturalandırma limitine ulaşıldı. Ücretsiz modellerden Gemini 3.8 Flash seçebilir veya biraz sonra tekrar deneyebilirsin."
-        code == 429 -> "Gemini kullanım limitine ulaşıldı. Ücretsiz kota dakikalık/günlük olarak yenilenir; biraz sonra tekrar dene."
-        code == -1 -> "Gemini'ye ulaşılamadı. İnternet bağlantını kontrol et."
-        else -> "${model.displayName} şu an yanıt vermedi (HTTP $code). Farklı bir model seçip tekrar deneyebilirsin."
+    private fun failureMessageFor(outcome: HttpCallOutcome, model: GeminiModelOption): String {
+        val detail = outcome.errorDetail.orEmpty()
+        val isPaidLimitZero = !model.isFreeTier ||
+            detail.contains("limit: 0", ignoreCase = true) ||
+            detail.contains("billing", ignoreCase = true)
+        return when {
+            outcome.isTimeout ->
+                "${model.displayName} yanıtı zaman aşımına uğradı. Tekrar deneyebilir veya daha hızlı bir model (Gemini 3.5 Flash-Lite / 3.8 Flash) seçebilirsin."
+            outcome.code == 401 ->
+                "Gemini API anahtarı geçersiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını kontrol et."
+            outcome.code == 403 && !model.isFreeTier ->
+                "${model.displayName} ücretli katman gerektiriyor. Ücretsiz kullanım için Gemini 3.8 Flash veya 3.5 Flash-Lite seçebilirsin."
+            outcome.code == 403 ->
+                "Gemini API anahtarı yetkisiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını kontrol et."
+            outcome.code == 429 && isPaidLimitZero ->
+                "${model.displayName} ücretsiz katmanda kullanılamıyor (faturalı hesap gerekir). Ücretsiz modellerden Gemini 3.8 Flash veya 3.5 Flash-Lite seçebilirsin."
+            outcome.code == 429 ->
+                "${model.displayName} anlık kullanım sınırına ulaştı (429). Kısa süre sonra tekrar dene veya farklı bir ücretsiz modele geç (örn. 3.5 Flash-Lite ↔ 3.8 Flash)."
+            outcome.code == 503 ->
+                "${model.displayName} şu an yoğun (HTTP 503). Birkaç saniye sonra tekrar dene veya menüden başka bir model seç."
+            outcome.code == -1 ->
+                "İnternet bağlantısı kurulamadı. Wi-Fi veya mobil verini kontrol et."
+            else ->
+                "${model.displayName} şu an yanıt vermedi (HTTP ${outcome.code}). Farklı bir model seçip tekrar deneyebilirsin."
+        }
     }
 
     /** Reads `usageMetadata` (prompt + output + thinking tokens) and estimates the cost. */
@@ -215,80 +239,90 @@ class DirectGeminiService(
             )
         }
 
+        val selectedOption = findModelOption(configuredModel)
         val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
-        var lastCode: Int? = null
-        var lastErr: String? = null
+        var lastOutcome = HttpCallOutcome(code = -1, body = null)
 
-        val pingPayload = gson.toJson(
+        for (modelName in candidateModels) {
+            val outcome = executePingWithRetries(apiKey, modelName)
+            lastOutcome = outcome
+            if (outcome.code == 200) {
+                val displayName = findModelOption(modelName).displayName
+                return AiTestResult(
+                    ok = true,
+                    model = modelName,
+                    messageTr = "Gemini bağlantısı başarılı! ($displayName)",
+                )
+            }
+            if (outcome.code != 404) {
+                return AiTestResult(
+                    ok = false,
+                    model = modelName,
+                    messageTr = failureMessageFor(outcome, findModelOption(modelName)),
+                )
+            }
+        }
+
+        return AiTestResult(
+            ok = false,
+            model = configuredModel,
+            messageTr = failureMessageFor(lastOutcome, selectedOption),
+        )
+    }
+
+    private fun executePingWithRetries(apiKey: String, modelName: String): HttpCallOutcome {
+        var outcome = executePingCall(apiKey, modelName, includeThinkingConfig = true)
+        if (outcome.code == 400 && outcome.errorDetail?.contains("thinking", ignoreCase = true) == true) {
+            outcome = executePingCall(apiKey, modelName, includeThinkingConfig = false)
+        }
+        if (outcome.code == 503 || outcome.code == 500) {
+            runCatching { Thread.sleep(1500) }
+            outcome = executePingCall(apiKey, modelName, includeThinkingConfig = true)
+        }
+        return outcome
+    }
+
+    private fun executePingCall(
+        apiKey: String,
+        modelName: String,
+        includeThinkingConfig: Boolean,
+    ): HttpCallOutcome {
+        val genConfig = mutableMapOf<String, Any>(
+            "maxOutputTokens" to 64,
+            "temperature" to 0.0,
+        )
+        if (includeThinkingConfig) {
+            thinkingLevelForModel(modelName)?.let { level ->
+                genConfig["thinkingConfig"] = mapOf("thinkingLevel" to level)
+            }
+        }
+        val payload = gson.toJson(
             mapOf(
                 "contents" to listOf(
                     mapOf("role" to "user", "parts" to listOf(mapOf("text" to "Sadece OK yaz.")))
                 ),
-                "generationConfig" to mapOf("maxOutputTokens" to 32, "temperature" to 0.0),
+                "generationConfig" to genConfig,
             )
         )
+        return postJson(buildGenerateUrl(modelName, apiKey), payload)
+    }
 
-        for (modelName in candidateModels) {
-            try {
-                val url = buildGenerateUrl(modelName, apiKey)
-                val req = Request.Builder()
-                    .url(url)
-                    .post(pingPayload.toRequestBody(jsonMediaType))
-                    .build()
-                var shouldStop = false
-                httpClient.newCall(req).execute().use { resp ->
-                    lastCode = resp.code
-                    if (resp.code == 200) {
-                        val displayName = findModelOption(modelName).displayName
-                        return AiTestResult(
-                            ok = true,
-                            model = modelName,
-                            messageTr = "Gemini bağlantısı başarılı! ($displayName)",
-                        )
-                    }
-                    if (resp.code == 401) {
-                        return AiTestResult(
-                            ok = false,
-                            model = modelName,
-                            messageTr = "API anahtarı geçersiz. Lütfen anahtarı kontrol et.",
-                        )
-                    }
-                    if (resp.code == 403) {
-                        val opt = findModelOption(modelName)
-                        val msg = if (!opt.isFreeTier) {
-                            "${opt.displayName} ücretli katman gerektiriyor. Ücretsiz katmanda Gemini 3.8 Flash veya 3.5 Flash-Lite seçebilirsin."
-                        } else {
-                            "API anahtarı yetkisiz. Lütfen anahtarı kontrol et."
-                        }
-                        return AiTestResult(ok = false, model = modelName, messageTr = msg)
-                    }
-                    if (resp.code != 404) {
-                        shouldStop = true
-                    }
-                }
-                if (shouldStop) break
-            } catch (e: Exception) {
-                lastErr = e.localizedMessage ?: e.javaClass.simpleName
-            }
+    private fun executeGenerateWithRetries(
+        apiKey: String,
+        modelName: String,
+        userText: String,
+        useSearch: Boolean,
+    ): HttpCallOutcome {
+        var outcome = executeGenerateCall(apiKey, modelName, userText, useSearch, includeThinkingConfig = true)
+        if (outcome.code == 400 && outcome.errorDetail?.contains("thinking", ignoreCase = true) == true) {
+            outcome = executeGenerateCall(apiKey, modelName, userText, useSearch, includeThinkingConfig = false)
         }
-
-        return when (lastCode) {
-            429 -> AiTestResult(
-                ok = false,
-                model = configuredModel,
-                messageTr = "Gemini kullanım limitine ulaşıldı (429). Bir süre sonra tekrar dene.",
-            )
-            null -> AiTestResult(
-                ok = false,
-                model = configuredModel,
-                messageTr = "İnternet veya Gemini sunucusuna bağlanılamadı: ${lastErr ?: "Bilinmeyen hata"}",
-            )
-            else -> AiTestResult(
-                ok = false,
-                model = configuredModel,
-                messageTr = "Gemini API geçici olarak yanıt vermedi (HTTP $lastCode).",
-            )
+        // Transient server load spike (HTTP 503/500): wait briefly and retry once automatically
+        if (outcome.code == 503 || outcome.code == 500) {
+            runCatching { Thread.sleep(1500) }
+            outcome = executeGenerateCall(apiKey, modelName, userText, useSearch, includeThinkingConfig = true)
         }
+        return outcome
     }
 
     private fun executeGenerateCall(
@@ -296,45 +330,69 @@ class DirectGeminiService(
         modelName: String,
         userText: String,
         useSearch: Boolean,
-    ): Pair<Int, String?> {
-        return try {
-            val genConfig = mutableMapOf<String, Any>(
-                "temperature" to 0.2,
-                "maxOutputTokens" to 4096,
-            )
-            val bodyMap = mutableMapOf<String, Any>(
-                "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to SYSTEM_PROMPT))),
-                "contents" to listOf(
-                    mapOf(
-                        "role" to "user",
-                        "parts" to listOf(
-                            mapOf(
-                                "text" to "Kullanıcı öğün girişi: \"$userText\"\n" +
-                                    "Bu girişi analiz et ve sadece geçerli JSON formatında kalori, " +
-                                    "makro ve 8 mikro besin dökümü döndür."
-                            )
-                        ),
-                    )
-                ),
-                "generationConfig" to genConfig,
-            )
-            if (useSearch) {
-                bodyMap["tools"] = listOf(mapOf("google_search" to emptyMap<String, Any>()))
-            } else {
-                genConfig["responseMimeType"] = "application/json"
+        includeThinkingConfig: Boolean,
+    ): HttpCallOutcome {
+        val genConfig = mutableMapOf<String, Any>(
+            "temperature" to 0.2,
+            "maxOutputTokens" to 4096,
+        )
+        if (includeThinkingConfig) {
+            thinkingLevelForModel(modelName)?.let { level ->
+                genConfig["thinkingConfig"] = mapOf("thinkingLevel" to level)
             }
-
-            val req = Request.Builder()
-                .url(buildGenerateUrl(modelName, apiKey))
-                .post(gson.toJson(bodyMap).toRequestBody(jsonMediaType))
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                resp.code to resp.body?.string()
-            }
-        } catch (_: Exception) {
-            -1 to null
         }
+        val bodyMap = mutableMapOf<String, Any>(
+            "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to SYSTEM_PROMPT))),
+            "contents" to listOf(
+                mapOf(
+                    "role" to "user",
+                    "parts" to listOf(
+                        mapOf(
+                            "text" to "Kullanıcı öğün girişi: \"$userText\"\n" +
+                                "Bu girişi analiz et ve sadece geçerli JSON formatında kalori, " +
+                                "makro ve 8 mikro besin dökümü döndür."
+                        )
+                    ),
+                )
+            ),
+            "generationConfig" to genConfig,
+        )
+        if (useSearch) {
+            bodyMap["tools"] = listOf(mapOf("google_search" to emptyMap<String, Any>()))
+        } else {
+            genConfig["responseMimeType"] = "application/json"
+        }
+
+        return postJson(buildGenerateUrl(modelName, apiKey), gson.toJson(bodyMap))
+    }
+
+    private fun postJson(url: String, jsonBody: String): HttpCallOutcome {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .post(jsonBody.toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string()
+                val errDetail = if (resp.code != 200) extractApiErrorMessage(rawBody) else null
+                HttpCallOutcome(code = resp.code, body = rawBody, errorDetail = errDetail)
+            }
+        } catch (_: SocketTimeoutException) {
+            HttpCallOutcome(code = -2, body = null, isTimeout = true)
+        } catch (e: Exception) {
+            HttpCallOutcome(code = -1, body = null, errorDetail = e.localizedMessage)
+        }
+    }
+
+    private fun extractApiErrorMessage(rawBody: String?): String? {
+        if (rawBody.isNullOrBlank()) return null
+        return runCatching {
+            JsonParser.parseString(rawBody).asJsonObject
+                .getAsJsonObject("error")
+                ?.get("message")
+                ?.takeIf { !it.isJsonNull }
+                ?.asString
+        }.getOrNull()
     }
 
     private fun buildGenerateUrl(modelName: String, apiKey: String): String {
@@ -351,7 +409,9 @@ class DirectGeminiService(
             val parts = content.getAsJsonArray("parts") ?: return ""
             buildString {
                 for (p in parts) {
-                    val txt = p.asJsonObject.get("text")?.takeIf { !it.isJsonNull }?.asString
+                    val partObj = p.asJsonObject
+                    if (partObj.get("thought")?.takeIf { !it.isJsonNull }?.asBoolean == true) continue
+                    val txt = partObj.get("text")?.takeIf { !it.isJsonNull }?.asString
                     if (!txt.isNullOrBlank()) {
                         if (isNotEmpty()) append('\n')
                         append(txt)
@@ -556,6 +616,20 @@ class DirectGeminiService(
                     tierLabelTr = if (modelId.contains("flash", ignoreCase = true)) "Ücretsiz" else "Ücretli",
                     descriptionTr = "Özel Gemini modeli",
                 )
+
+        /**
+         * Selects a fast thinking level for structured JSON nutrition extraction so models
+         * with medium/high default thinking (e.g. 3.6 Flash, 3.8 Flash, 4 Hydrogen) answer
+         * in ~1–5s instead of burning thinking tokens and timing out.
+         */
+        fun thinkingLevelForModel(modelId: String): String? {
+            val m = modelId.lowercase()
+            return when {
+                m.contains("3.5-flash-lite") || m.contains("3.6-flash") || m.contains("3.1-flash-lite") -> "minimal"
+                m.contains("3.8-flash") || m.contains("3.7-flash") || m.startsWith("gemini-4") || m.startsWith("gemini-3") -> "low"
+                else -> null
+            }
+        }
 
         val FALLBACK_MODELS = listOf(
             "gemini-3.5-flash-lite",

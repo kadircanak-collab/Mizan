@@ -82,4 +82,14 @@ class GeminiUsageAndSetupTest {
         val neonCost = DirectGeminiService.estimateCostUsd("gemini-4-neon", 1_000_000, 1_000_000)
         assertEquals(18.0, neonCost, 0.0001)
     }
+
+    @Test
+    fun `thinkingLevelForModel selects fast thinking levels for Gemini 3 and 4 models`() {
+        assertEquals("minimal", DirectGeminiService.thinkingLevelForModel("gemini-3.5-flash-lite"))
+        assertEquals("minimal", DirectGeminiService.thinkingLevelForModel("gemini-3.6-flash"))
+        assertEquals("low", DirectGeminiService.thinkingLevelForModel("gemini-3.8-flash"))
+        assertEquals("low", DirectGeminiService.thinkingLevelForModel("gemini-4-hydrogen"))
+        assertEquals("low", DirectGeminiService.thinkingLevelForModel("gemini-4-neon"))
+        assertEquals(null, DirectGeminiService.thinkingLevelForModel("gemini-flash-latest"))
+    }
 }

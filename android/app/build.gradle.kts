@@ -29,8 +29,8 @@ android {
         applicationId = "com.mizan.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.8.0"
+        versionCode = 10
+        versionName = "1.8.1"
 
         buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiKey\"")
         buildConfigField("String", "GITHUB_REPO", "\"kadircanak-collab/Mizan\"")
