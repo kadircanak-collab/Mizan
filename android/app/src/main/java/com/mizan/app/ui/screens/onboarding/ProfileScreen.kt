@@ -25,13 +25,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -68,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
@@ -94,7 +98,10 @@ import com.mizan.app.ui.components.formatTokens
 import com.mizan.app.ui.components.formatUsd
 import com.mizan.app.ui.theme.LocalMizanColors
 import com.mizan.app.ui.theme.MizanShapeTokens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,37 +115,55 @@ fun ProfileScreen(
     onBack: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val watchedFolderLabel by importCoordinator.watchedFolderLabel.collectAsStateWithLifecycle()
     val updateUiState by appUpdateChecker.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var importStatusMsg by remember { mutableStateOf<String?>(null) }
+    var backupStatusMsg by remember { mutableStateOf<String?>(null) }
 
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
-            importCoordinator.setWatchedFolder(uri)
-            importStatusMsg = "Klasör bağlandı! Mizan açıldığında yeni dosyaları otomatik algılayacak."
             scope.launch {
-                importCoordinator.scanWatchedFolder()
+                val ok = runCatching {
+                    val json = viewModel.exportBackupJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: error("Dosya yazılamadı")
+                    }
+                }.isSuccess
+                backupStatusMsg = if (ok) {
+                    "Yedek dosyası kaydedildi! Yeni kurulumda bu dosyadan verilerini geri yükleyebilirsin."
+                } else {
+                    "Yedek dosyası kaydedilemedi."
+                }
             }
         }
     }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = importCoordinator.offerFileUri(uri)
-                importStatusMsg = if (ok) {
-                    "Dosya okundu, önizleme açıldı."
-                } else {
-                    "Dosyada geçerli mizan_import_v1 JSON çıktısı bulunamadı."
+                val readResult = runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: error("Dosya okunamadı")
+                    }
                 }
+                backupStatusMsg = readResult.fold(
+                    onSuccess = { raw ->
+                        viewModel.restoreBackupJson(raw).fold(
+                            onSuccess = { it },
+                            onFailure = { it.message ?: "Geçersiz yedek dosyası." },
+                        )
+                    },
+                    onFailure = { "Yedek dosyası okunamadı." },
+                )
             }
         }
     }
@@ -299,31 +324,6 @@ fun ProfileScreen(
             }
 
             item {
-                GeminiImportFolderCard(
-                    watchedFolderLabel = watchedFolderLabel,
-                    statusMessage = importStatusMsg,
-                    onPickFolder = { folderPickerLauncher.launch(null) },
-                    onScanNow = {
-                        scope.launch {
-                            val found = importCoordinator.scanWatchedFolder()
-                            importStatusMsg = if (found) {
-                                "Yeni Gemini çıktısı bulundu!"
-                            } else {
-                                "Klasörde henüz aktarılmamış yeni dosya yok."
-                            }
-                        }
-                    },
-                    onPickFile = {
-                        filePickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                    },
-                    onCopyGemPrompt = {
-                        clipboard.setText(AnnotatedString(MizanJsonImporter.GEMINI_GEM_PROMPT_TR))
-                        importStatusMsg = "Gemini Gem talimatı kopyalandı! Gemini uygulamasına yapıştırıp kendi asistanını oluşturabilirsin."
-                    },
-                )
-            }
-
-            item {
                 GeminiAiSettingsCard(
                     configured = state.aiConfigured,
                     maskedKey = state.aiMaskedKey,
@@ -338,6 +338,18 @@ fun ProfileScreen(
                     onSearchGroundingChange = viewModel::onAiSearchGroundingChange,
                     onTest = viewModel::testAiSettings,
                     onRemoveKey = viewModel::removeGeminiKey,
+                )
+            }
+
+            item {
+                DataBackupRestoreCard(
+                    statusMessage = backupStatusMsg,
+                    onExportBackup = {
+                        exportBackupLauncher.launch("mizan-yedek-${LocalDate.now()}.json")
+                    },
+                    onRestoreBackup = {
+                        restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
                 )
             }
 
@@ -1358,6 +1370,88 @@ private fun ServerConnectionSettingsCard(
 }
 
 @Composable
+private fun DataBackupRestoreCard(
+    statusMessage: String?,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
+) {
+    val mizanColors = LocalMizanColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Card,
+        color = mizanColors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Backup,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Verileri Yedekle ve Geri Yükle",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Profilin, tüm öğün kayıtların ve tariflerin tek .json dosyasında",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onExportBackup,
+                    shape = MizanShapeTokens.Input,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Yedek Al", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = onRestoreBackup,
+                    shape = MizanShapeTokens.Input,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Restore,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Geri Yükle", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (!statusMessage.isNullOrBlank()) {
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AppUpdateSettingsCard(
     currentVersion: String,
     updateState: UpdateUiState,
@@ -1369,12 +1463,8 @@ private fun AppUpdateSettingsCard(
         is UpdateUiState.Checking -> "Güncellemeler kontrol ediliyor..."
         is UpdateUiState.UpToDate -> "En güncel sürümü kullanıyorsun (v${updateState.currentVersion})"
         is UpdateUiState.Available -> "Yeni sürüm bulundu: v${updateState.release.versionName}"
-        is UpdateUiState.Downloading -> "İndiriliyor... %${(updateState.progress * 100f).roundToInt()}"
-        is UpdateUiState.AwaitingPermission -> "Yükleme izni bekleniyor (v${updateState.release.versionName})"
-        is UpdateUiState.Installing -> "Kurulum hazırlanıyor..."
-        is UpdateUiState.ReadyToInstall -> "Kuruluma hazır (v${updateState.release.versionName})"
         is UpdateUiState.Error -> updateState.messageTr
-        UpdateUiState.Idle -> "Uygulama içi otomatik güncelleme"
+        UpdateUiState.Idle -> "Yeni sürüm kontrolü"
     }
 
     Surface(

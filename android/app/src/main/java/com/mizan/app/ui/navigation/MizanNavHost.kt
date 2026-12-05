@@ -138,7 +138,6 @@ fun MizanNavHost(
             DashboardScreen(
                 viewModel = dashboardVm,
                 addMealViewModel = addMealVm,
-                importCoordinator = importCoordinator,
                 onOpenProfile = { navController.navigate(MizanRoutes.PROFILE) },
                 onOpenHistory = { date -> navController.navigate(MizanRoutes.historyRoute(date)) },
             )
@@ -193,19 +192,11 @@ fun MizanNavHost(
         )
     }
 
-    // Global GitHub Releases in-app OTA update dialog
+    // Global GitHub Releases update notification dialog (hands off download to browser)
     AppUpdateDialog(
         state = updateUiState,
         currentVersion = appUpdateChecker.currentVersionName,
-        onStartDownload = { release ->
-            scope.launch {
-                appUpdateChecker.downloadAndInstall(release)
-            }
-        },
-        onInstallNow = { apkFile ->
-            appUpdateChecker.launchApkInstaller(apkFile)
-        },
-        onOpenPermissionSettings = appUpdateChecker::openInstallPermissionSettings,
+        onOpenDownload = appUpdateChecker::openDownloadInBrowser,
         onDismiss = appUpdateChecker::dismissDialog,
     )
 }

@@ -1,7 +1,5 @@
 package com.mizan.app.ui.screens.dashboard
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -35,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarToday
-import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +64,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mizan.app.data.local.ImportCoordinator
 import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.ConnectionMode
 import com.mizan.app.domain.model.MealEntry
@@ -88,7 +83,6 @@ import com.mizan.app.ui.screens.addmeal.AddMealBottomSheet
 import com.mizan.app.ui.screens.addmeal.AddMealViewModel
 import com.mizan.app.ui.theme.LocalMizanColors
 import com.mizan.app.ui.theme.MizanShapeTokens
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,27 +90,12 @@ import java.time.LocalDate
 fun DashboardScreen(
     viewModel: DashboardViewModel,
     addMealViewModel: AddMealViewModel,
-    importCoordinator: ImportCoordinator,
     onOpenProfile: () -> Unit,
     onOpenHistory: (LocalDate) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val connectionMode by viewModel.connectionMode.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-
-    val openImportFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val ok = importCoordinator.offerFileUri(uri)
-                if (!ok) {
-                    viewModel.showMessage("Dosyada geçerli Mizan/Gemini çıktısı bulunamadı.")
-                }
-            }
-        }
-    }
 
     var showAddMealSheet by remember { mutableStateOf(false) }
     var selectedSimpleFoodEntry by remember { mutableStateOf<MealEntry?>(null) }
@@ -165,23 +144,6 @@ fun DashboardScreen(
                             imageVector = Icons.Rounded.BarChart,
                             contentDescription = "Haftalık ve aylık değerlendirme",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val found = importCoordinator.scanWatchedFolder()
-                                if (!found) {
-                                    openImportFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                }
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FileDownload,
-                            contentDescription = "Gemini çıktısı içe aktar",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp),
                         )
                     }

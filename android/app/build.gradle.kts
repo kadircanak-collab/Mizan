@@ -11,6 +11,15 @@ val localProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 val defaultGeminiKey = localProps.getProperty("MIZAN_DEFAULT_GEMINI_KEY", "").trim()
+val keystoreFileProp = localProps.getProperty("MIZAN_KEYSTORE_FILE", "").trim()
+val keystorePasswordProp = localProps.getProperty("MIZAN_KEYSTORE_PASSWORD", "").trim()
+val keyAliasProp = localProps.getProperty("MIZAN_KEY_ALIAS", "").trim()
+val keyPasswordProp = localProps.getProperty("MIZAN_KEY_PASSWORD", "").trim()
+val releaseKeystoreFile = if (keystoreFileProp.isNotEmpty()) rootProject.file(keystoreFileProp) else null
+val hasReleaseKeystore = releaseKeystoreFile?.exists() == true &&
+    keystorePasswordProp.isNotEmpty() &&
+    keyAliasProp.isNotEmpty() &&
+    keyPasswordProp.isNotEmpty()
 
 android {
     namespace = "com.mizan.app"
@@ -20,8 +29,8 @@ android {
         applicationId = "com.mizan.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7.0"
+        versionCode = 9
+        versionName = "1.8.0"
 
         buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiKey\"")
         buildConfigField("String", "GITHUB_REPO", "\"kadircanak-collab/Mizan\"")
@@ -32,10 +41,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = keystorePasswordProp
+                keyAlias = keyAliasProp
+                keyPassword = keyPasswordProp
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

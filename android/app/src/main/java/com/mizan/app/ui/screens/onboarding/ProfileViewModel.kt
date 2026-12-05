@@ -318,6 +318,17 @@ class ProfileViewModel(
         }
     }
 
+    suspend fun exportBackupJson(): String = repository.exportBackupJson()
+
+    suspend fun restoreBackupJson(rawJson: String): Result<String> {
+        val result = repository.importBackupJson(rawJson)
+        if (result.isSuccess) {
+            loadProfile()
+            loadAiSettings()
+        }
+        return result
+    }
+
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
     }

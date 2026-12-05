@@ -1,5 +1,6 @@
 package com.mizan.app.data.local
 
+import com.google.gson.GsonBuilder
 import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.ActivityLevel
 import com.mizan.app.domain.model.CalorieLightStatus
@@ -496,6 +497,178 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
         val removed = templates.removeAll { it.id == templateId }
         if (removed) persistTemplates()
         return removed
+    }
+
+    // --- Full JSON Backup & Restore (`mizan_backup_v1`) ---
+
+    private data class BackupProfileDto(
+        val age: Int,
+        val heightCm: Double,
+        val weightKg: Double,
+        val sex: String,
+        val activityLevel: String,
+        val targetDeficitKcal: Double,
+        val isOnboarded: Boolean,
+    )
+
+    private data class BackupMealDto(
+        val id: Int,
+        val logDate: String,
+        val mealType: String,
+        val name: String,
+        val isComposite: Boolean,
+        val iconKey: String,
+        val foodItemId: Int?,
+        val quantity: Double,
+        val unit: String,
+        val grams: Double,
+        val nutrition: NutritionTotals,
+        val ingredients: List<MealIngredient>,
+        val createdAt: String? = null,
+    )
+
+    private data class BackupTemplateDto(
+        val id: Int,
+        val name: String,
+        val iconKey: String,
+        val defaultMealType: String,
+        val grams: Double,
+        val nutrition: NutritionTotals,
+        val ingredients: List<MealIngredient>,
+        val createdAt: String? = null,
+    )
+
+    private data class MizanBackupEnvelope(
+        val format: String = "mizan_backup_v1",
+        val exportedAt: String = Instant.now().toString(),
+        val profile: BackupProfileDto? = null,
+        val meals: List<BackupMealDto> = emptyList(),
+        val templates: List<BackupTemplateDto> = emptyList(),
+        val aiModel: String? = null,
+    )
+
+    @Synchronized
+    fun exportBackupJson(): String {
+        val envelope = MizanBackupEnvelope(
+            profile = BackupProfileDto(
+                age = profile.age,
+                heightCm = profile.heightCm,
+                weightKg = profile.weightKg,
+                sex = profile.sex.apiValue,
+                activityLevel = profile.activityLevel.apiValue,
+                targetDeficitKcal = profile.metrics.targetDeficitKcal,
+                isOnboarded = profile.isOnboarded,
+            ),
+            meals = meals.map { m ->
+                BackupMealDto(
+                    id = m.id,
+                    logDate = m.logDate.toString(),
+                    mealType = m.mealType.apiValue,
+                    name = m.name,
+                    isComposite = m.isComposite,
+                    iconKey = m.iconKey,
+                    foodItemId = m.foodItemId,
+                    quantity = m.quantity,
+                    unit = m.unit,
+                    grams = m.grams,
+                    nutrition = m.nutrition,
+                    ingredients = m.ingredients,
+                    createdAt = m.createdAt,
+                )
+            },
+            templates = templates.map { t ->
+                BackupTemplateDto(
+                    id = t.id,
+                    name = t.name,
+                    iconKey = t.iconKey,
+                    defaultMealType = t.defaultMealType.apiValue,
+                    grams = t.grams,
+                    nutrition = t.nutrition,
+                    ingredients = t.ingredients,
+                    createdAt = t.createdAt,
+                )
+            },
+            aiModel = prefs?.getAiModel(),
+        )
+        return GsonBuilder().setPrettyPrinting().create().toJson(envelope)
+    }
+
+    @Synchronized
+    fun importBackupJson(rawJson: String): Result<String> = runCatching {
+        val envelope = GsonBuilder().create().fromJson(rawJson, MizanBackupEnvelope::class.java)
+            ?: throw IllegalArgumentException("Yedek dosyası okunamadı.")
+        if (envelope.format != "mizan_backup_v1") {
+            throw IllegalArgumentException("Geçersiz yedek formatı. Mizan yedek dosyası (.json) seçmelisin.")
+        }
+
+        envelope.profile?.let { bp ->
+            val sex = Sex.fromApi(bp.sex)
+            val activity = ActivityLevel.fromApi(bp.activityLevel)
+            val metrics = MetabolismCalculator.calculate(
+                age = bp.age,
+                heightCm = bp.heightCm,
+                weightKg = bp.weightKg,
+                sex = sex,
+                activityLevel = activity,
+                targetDeficitKcal = bp.targetDeficitKcal,
+            )
+            profile = UserProfile(
+                id = 1,
+                age = bp.age,
+                heightCm = bp.heightCm,
+                weightKg = bp.weightKg,
+                sex = sex,
+                activityLevel = activity,
+                goalType = GoalType.fromDeficit(bp.targetDeficitKcal),
+                isOnboarded = bp.isOnboarded,
+                metrics = metrics,
+            )
+            prefs?.saveProfile(profile)
+        }
+
+        val restoredMeals = envelope.meals.map { dto ->
+            MealEntry(
+                id = dto.id,
+                logDate = runCatching { LocalDate.parse(dto.logDate) }.getOrElse { LocalDate.now() },
+                mealType = MealType.fromApi(dto.mealType),
+                name = dto.name,
+                isComposite = dto.isComposite,
+                iconKey = dto.iconKey,
+                foodItemId = dto.foodItemId,
+                quantity = dto.quantity,
+                unit = dto.unit,
+                grams = dto.grams,
+                nutrition = dto.nutrition,
+                ingredients = dto.ingredients,
+                createdAt = dto.createdAt,
+            )
+        }
+        meals.clear()
+        meals.addAll(restoredMeals)
+        nextMealId = maxOf(100, (meals.maxOfOrNull { it.id } ?: 99) + 1)
+        nextIngredientId = maxOf(1000, (meals.flatMap { it.ingredients }.maxOfOrNull { it.id } ?: 999) + 1)
+        persistMeals()
+
+        val restoredTemplates = envelope.templates.map { dto ->
+            SavedMealTemplate(
+                id = dto.id,
+                name = dto.name,
+                iconKey = dto.iconKey,
+                defaultMealType = MealType.fromApi(dto.defaultMealType),
+                grams = dto.grams,
+                nutrition = dto.nutrition,
+                ingredients = dto.ingredients,
+                createdAt = dto.createdAt,
+            )
+        }
+        templates.clear()
+        templates.addAll(restoredTemplates)
+        nextTemplateId = maxOf(50, (templates.maxOfOrNull { it.id } ?: 49) + 1)
+        persistTemplates()
+
+        envelope.aiModel?.takeIf { it.isNotBlank() }?.let { prefs?.saveAiModel(it) }
+
+        "Yedek geri yüklendi: ${restoredMeals.size} öğün ve ${restoredTemplates.size} tarif aktarıldı!"
     }
 
     /**

@@ -1,6 +1,8 @@
 package com.mizan.app.data.local
 
+import com.mizan.app.domain.model.ActivityLevel
 import com.mizan.app.domain.model.MealType
+import com.mizan.app.domain.model.Sex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -240,5 +242,28 @@ class OfflineMizanStoreTest {
         assertEquals(1, saved.ingredients.size)
         assertEquals(487.0, saved.nutrition.calories, 0.1)
         assertEquals(487.0, store.getDailyDashboard(day1).totals.calories, 0.1)
+    }
+
+    @Test
+    fun `backup export and restore preserves profile meals and templates`() {
+        store.updateProfile(
+            age = 31,
+            heightCm = 180.0,
+            weightKg = 82.0,
+            sex = Sex.MALE,
+            activityLevel = ActivityLevel.ACTIVE,
+            targetDeficitKcal = 450.0,
+        )
+        store.createSimpleMeal(day1, MealType.BREAKFAST, foodItemId = 10, quantity = 40.0, unit = "g")
+
+        val backupJson = store.exportBackupJson()
+        assertTrue(backupJson.contains("mizan_backup_v1"))
+
+        val freshStore = OfflineMizanStore()
+        val restoreResult = freshStore.importBackupJson(backupJson)
+        assertTrue(restoreResult.isSuccess)
+        assertEquals(82.0, freshStore.getProfile().weightKg, 0.01)
+        assertEquals(ActivityLevel.ACTIVE, freshStore.getProfile().activityLevel)
+        assertEquals(1, freshStore.getDailyDashboard(day1).mealsByType[MealType.BREAKFAST]?.size)
     }
 }

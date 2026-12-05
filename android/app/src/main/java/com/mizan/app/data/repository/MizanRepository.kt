@@ -331,6 +331,14 @@ class MizanRepository(
         directGeminiService.updateSettings(apiKey = "")
     }
 
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        offlineStore.exportBackupJson()
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<String> = withContext(Dispatchers.IO) {
+        offlineStore.importBackupJson(rawJson)
+    }
+
     suspend fun getAiSettings(): AiSettings = withFallback(
         remoteCall = { apiClient.service.getAiSettings().toDomain() },
         fallbackCall = { directGeminiService.getSettings() },
