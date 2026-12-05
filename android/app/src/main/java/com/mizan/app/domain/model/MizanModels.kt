@@ -324,6 +324,51 @@ data class HistorySummary(
     val days: List<DayHistoryItem>,
 )
 
+/**
+ * Aggregated weekly or monthly diet evaluation computed over logged days
+ * (days with at least one meal recorded) against the user's BMR/TDEE & target.
+ */
+data class PeriodEvaluationSummary(
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val totalDaysInPeriod: Int,
+    val loggedDaysCount: Int,
+    val totalConsumedKcal: Double,
+    val totalTdeeLoggedDays: Double,
+    val totalTargetLoggedDays: Double,
+    /** Positive = net calorie deficit (burned more than eaten); Negative = calorie surplus. */
+    val netDeficitVsTdee: Double,
+    /** Positive = stayed under daily target; Negative = exceeded target. */
+    val netDiffVsTarget: Double,
+    /** Planned cumulative deficit across logged days (totalTdee - totalTarget). */
+    val plannedDeficitLoggedDays: Double,
+    /** Estimated fat/weight change in kg (7700 kcal ≈ 1 kg; negative = weight loss). */
+    val estimatedWeightChangeKg: Double,
+    val avgDailyConsumedKcal: Double,
+    val avgDailyTdee: Double,
+    val avgDailyDeficitVsTdee: Double,
+    val avgProteinG: Double,
+    val avgCarbsG: Double,
+    val avgFatG: Double,
+    val daysIdealOrNear: Int,
+    val daysOverTarget: Int,
+    val days: List<DayHistoryItem>,
+)
+
+/** One calendar week slice (Mon–Sun clipped to the month) inside a monthly evaluation. */
+data class WeeklySliceSummary(
+    val weekIndex: Int,
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val totalDays: Int,
+    val loggedDays: Int,
+    val totalConsumedKcal: Double,
+    val totalTdeeLoggedDays: Double,
+    val netDeficitVsTdee: Double,
+    val avgConsumedKcal: Double,
+    val daysOnTarget: Int,
+)
+
 data class ParsedIngredientPreview(
     val foodItemId: Int?,
     val name: String,
@@ -380,6 +425,15 @@ data class AiUsageStats(
     val monthRequests: Int = 0,
     val monthTokens: Long = 0,
     val monthEstimatedCostUsd: Double = 0.0,
+)
+
+/** Selectable Gemini model shown in Profile and Voice Entry menus. */
+data class GeminiModelOption(
+    val id: String,
+    val displayName: String,
+    val isFreeTier: Boolean,
+    val tierLabelTr: String,
+    val descriptionTr: String,
 )
 
 data class AiSettings(

@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // If user just granted "Install unknown apps" permission for an in-app update, resume automatically
+        appContainer.appUpdateChecker.resumePendingInstallIfPermitted()
         // Automatically scan the user's watched folder (e.g. Downloads/Mizan) for new Gemini exports
         lifecycleScope.launch {
             appContainer.importCoordinator.scanWatchedFolder()

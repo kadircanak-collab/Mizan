@@ -26,7 +26,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,17 +54,25 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mizan.app.domain.model.DailyDashboard
 import com.mizan.app.domain.model.DayHistoryItem
 import com.mizan.app.domain.model.HistorySummary
+import com.mizan.app.domain.model.MacroTargets
 import com.mizan.app.domain.model.MicronutrientProgress
+import com.mizan.app.domain.model.PeriodEvaluationSummary
+import com.mizan.app.domain.model.UserProfile
+import com.mizan.app.domain.model.WeeklySliceSummary
 import com.mizan.app.domain.util.TurkishFormatter
 import com.mizan.app.ui.components.MizanLoadingSkeleton
 import com.mizan.app.ui.theme.LocalMizanColors
+import com.mizan.app.ui.theme.MacroPalette
 import com.mizan.app.ui.theme.MizanShapeTokens
 import java.time.LocalDate
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -87,12 +102,16 @@ fun MicroHistoryScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Mikro Besin & Geçmiş",
+                            text = "Değerlendirme & Analiz",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = TurkishFormatter.formatFullDateTr(state.selectedDate),
+                            text = when (state.selectedTab) {
+                                EvaluationTab.WEEKLY -> formatDateRangeTr(state.weekStart, state.weekEnd)
+                                EvaluationTab.MONTHLY -> TurkishFormatter.formatMonthYearTr(state.selectedMonth.atDay(1))
+                                EvaluationTab.MICROS -> TurkishFormatter.formatFullDateTr(state.selectedDate)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -108,8 +127,16 @@ fun MicroHistoryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // 3-Tab Segmented Selector: Haftalık | Aylık | Mikro Besin
+            item(key = "eval_tab_selector") {
+                EvaluationSegmentedTabs(
+                    selected = state.selectedTab,
+                    onSelect = viewModel::selectTab,
+                )
+            }
+
             if (!state.errorMessage.isNullOrBlank()) {
-                item {
+                item(key = "error_box") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -126,6 +153,7 @@ fun MicroHistoryScreen(
                                 text = state.errorMessage.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = viewModel::loadAll) {
                                 Text("Yeniden Dene")
@@ -135,65 +163,878 @@ fun MicroHistoryScreen(
                 }
             }
 
-            if (state.isLoading && state.history == null) {
-                item { MizanLoadingSkeleton() }
+            if (state.isLoading && state.weeklyEval == null) {
+                item(key = "loading_skeleton") { MizanLoadingSkeleton() }
             } else {
-                state.history?.let { history ->
-                    item(key = "weekly_adherence") {
-                        WeeklyAdherenceCard(
-                            history = history,
-                            selectedDate = state.selectedDate,
-                            selectedDayDashboard = state.selectedDayDashboard,
-                            onSelectDate = viewModel::selectDay,
-                        )
+                when (state.selectedTab) {
+                    EvaluationTab.WEEKLY -> {
+                        item(key = "week_nav") {
+                            PeriodNavigatorCard(
+                                title = formatDateRangeTr(state.weekStart, state.weekEnd),
+                                subtitle = "Pazartesi – Pazar",
+                                canGoNext = state.canGoNextWeek,
+                                onPrev = { viewModel.shiftWeek(-1) },
+                                onNext = { viewModel.shiftWeek(1) },
+                            )
+                        }
+
+                        state.profile?.let { profile ->
+                            item(key = "week_profile_basis") {
+                                ProfileBasisBanner(profile = profile)
+                            }
+                        }
+
+                        state.weeklyEval?.let { eval ->
+                            item(key = "week_balance_hero") {
+                                PeriodBalanceHeroCard(
+                                    periodLabel = "Haftalık",
+                                    eval = eval,
+                                )
+                            }
+                        }
+
+                        state.weeklyHistory?.let { history ->
+                            item(key = "weekly_adherence_chart") {
+                                WeeklyAdherenceCard(
+                                    history = history,
+                                    selectedDate = state.selectedDate,
+                                    selectedDayDashboard = state.selectedDayDashboard,
+                                    onSelectDate = viewModel::selectDay,
+                                    onOpenDayMicros = viewModel::openMicrosForDay,
+                                )
+                            }
+                        }
+
+                        val weekEval = state.weeklyEval
+                        val macroTargets = state.profile?.metrics?.macroTargets
+                        if (weekEval != null && macroTargets != null && weekEval.loggedDaysCount > 0) {
+                            item(key = "weekly_macros") {
+                                PeriodMacroAveragesCard(
+                                    title = "Haftalık Günlük Ortalama Makrolar",
+                                    eval = weekEval,
+                                    targets = macroTargets,
+                                )
+                            }
+                        }
+
+                        if (weekEval != null) {
+                            item(key = "weekly_daily_breakdown") {
+                                WeeklyDailyBreakdownCard(
+                                    days = weekEval.days,
+                                    onSelectDayMicros = viewModel::openMicrosForDay,
+                                )
+                            }
+                        }
+                    }
+
+                    EvaluationTab.MONTHLY -> {
+                        item(key = "month_nav") {
+                            PeriodNavigatorCard(
+                                title = TurkishFormatter.formatMonthYearTr(state.selectedMonth.atDay(1)),
+                                subtitle = "${state.selectedMonth.lengthOfMonth()} günlük aylık değerlendirme",
+                                canGoNext = state.canGoNextMonth,
+                                onPrev = { viewModel.shiftMonth(-1) },
+                                onNext = { viewModel.shiftMonth(1) },
+                            )
+                        }
+
+                        state.profile?.let { profile ->
+                            item(key = "month_profile_basis") {
+                                ProfileBasisBanner(profile = profile)
+                            }
+                        }
+
+                        state.monthlyEval?.let { eval ->
+                            item(key = "month_balance_hero") {
+                                PeriodBalanceHeroCard(
+                                    periodLabel = "Aylık",
+                                    eval = eval,
+                                )
+                            }
+                        }
+
+                        if (state.monthlyWeeks.isNotEmpty()) {
+                            item(key = "month_weeks_breakdown") {
+                                MonthlyWeeksBreakdownCard(
+                                    weeks = state.monthlyWeeks,
+                                    onClickWeek = { slice -> viewModel.jumpToWeek(slice.startDate) },
+                                )
+                            }
+                        }
+
+                        val monthEval = state.monthlyEval
+                        val macroTargets = state.profile?.metrics?.macroTargets
+                        if (monthEval != null && macroTargets != null && monthEval.loggedDaysCount > 0) {
+                            item(key = "monthly_macros") {
+                                PeriodMacroAveragesCard(
+                                    title = "Aylık Günlük Ortalama Makrolar",
+                                    eval = monthEval,
+                                    targets = macroTargets,
+                                )
+                            }
+                        }
+                    }
+
+                    EvaluationTab.MICROS -> {
+                        item(key = "day_nav") {
+                            PeriodNavigatorCard(
+                                title = TurkishFormatter.formatFullDateTr(state.selectedDate),
+                                subtitle = "Günlük 8 temel mikro besin takibi",
+                                canGoNext = state.canGoNextDay,
+                                onPrev = { viewModel.shiftDay(-1) },
+                                onNext = { viewModel.shiftDay(1) },
+                            )
+                        }
+
+                        val micros = state.selectedDayDashboard?.micronutrients.orEmpty()
+                        val selectedDayMealCount = state.selectedDayDashboard
+                            ?.mealsByType
+                            ?.values
+                            ?.sumOf { it.size }
+                            ?: 0
+                        if (state.selectedDayDashboard != null && selectedDayMealCount == 0) {
+                            item(key = "empty_day_notice") {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MizanShapeTokens.Input,
+                                    color = LocalMizanColors.current.nestedSurface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Text(
+                                        text = "Bu gün için henüz öğün kaydı yok.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        items(micros, key = { it.key }) { micro ->
+                            MicroNutrientRowCard(micro = micro)
+                        }
                     }
                 }
 
-                item(key = "micro_header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Günlük 8 Temel Mikro Besin",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
+                item(key = "bottom_spacer") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun formatDateRangeTr(start: LocalDate, end: LocalDate): String {
+    return if (start.month == end.month) {
+        "${start.dayOfMonth} – ${TurkishFormatter.formatShortDayMonthTr(end)}"
+    } else {
+        "${TurkishFormatter.formatShortDayMonthTr(start)} – ${TurkishFormatter.formatShortDayMonthTr(end)}"
+    }
+}
+
+@Composable
+private fun EvaluationSegmentedTabs(
+    selected: EvaluationTab,
+    onSelect: (EvaluationTab) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Input,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            EvaluationTab.entries.forEach { tab ->
+                val isSelected = tab == selected
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelect(tab) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                ) {
+                    Text(
+                        text = tab.labelTr,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 9.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeriodNavigatorCard(
+    title: String,
+    subtitle: String,
+    canGoNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val mizanColors = LocalMizanColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Card,
+        color = mizanColors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            IconButton(onClick = onPrev) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronLeft,
+                    contentDescription = "Önceki",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onNext, enabled = canGoNext) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Sonraki",
+                    tint = if (canGoNext) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileBasisBanner(profile: UserProfile) {
+    val weightStr = TurkishFormatter.formatDecimal(profile.weightKg, 1)
+    val tdeeStr = TurkishFormatter.formatKcal(profile.metrics.tdee)
+    val targetStr = TurkishFormatter.formatKcal(profile.metrics.dailyCalorieTarget)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = LocalMizanColors.current.nestedSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.FitnessCenter,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "$weightStr kg • ${profile.activityLevel.labelTr} • TDEE $tdeeStr kcal • Hedef $targetStr kcal",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PeriodBalanceHeroCard(
+    periodLabel: String,
+    eval: PeriodEvaluationSummary,
+) {
+    val mizanColors = LocalMizanColors.current
+    val hasLogs = eval.loggedDaysCount > 0
+    val net = eval.netDeficitVsTdee // >0 deficit, <0 surplus
+
+    val (badgeLabel, badgeBg, badgeText, trendIcon, accentColor) = when {
+        !hasLogs -> StatusVisual(
+            "Kayıt Bekleniyor",
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            Icons.AutoMirrored.Rounded.TrendingFlat,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        net >= 150.0 -> StatusVisual(
+            "Kalori Açığındasın",
+            mizanColors.idealDeficit.badgeBg,
+            mizanColors.idealDeficit.badgeText,
+            Icons.AutoMirrored.Rounded.TrendingDown,
+            mizanColors.idealDeficit.barFill,
+        )
+        net <= -150.0 -> StatusVisual(
+            "Kalori Fazlasındasın",
+            mizanColors.overTarget.badgeBg,
+            mizanColors.overTarget.badgeText,
+            Icons.AutoMirrored.Rounded.TrendingUp,
+            mizanColors.overTarget.barFill,
+        )
+        else -> StatusVisual(
+            "Dengedesin",
+            mizanColors.nearTarget.badgeBg,
+            mizanColors.nearTarget.badgeText,
+            Icons.AutoMirrored.Rounded.TrendingFlat,
+            mizanColors.nearTarget.barFill,
+        )
+    }
+
+    val heroNumber = when {
+        !hasLogs -> "0 kcal"
+        net > 0 -> "-${TurkishFormatter.formatKcal(net)} kcal"
+        net < 0 -> "+${TurkishFormatter.formatKcal(-net)} kcal"
+        else -> "0 kcal"
+    }
+    val heroCaption = when {
+        !hasLogs -> "Bu dönem için henüz öğün kaydı bulunmuyor"
+        net >= 0 -> "$periodLabel net kalori açığı (${eval.loggedDaysCount} kayıtlı güne göre)"
+        else -> "$periodLabel net kalori fazlası (${eval.loggedDaysCount} kayıtlı güne göre)"
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.HeroCard,
+        color = mizanColors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = if (mizanColors.isDark) 0.dp else 1.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Top Status Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Surface(shape = CircleShape, color = badgeBg) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = trendIcon,
+                            contentDescription = null,
+                            tint = badgeText,
+                            modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "Referans değerler günlük yetişkin ortalamalarına göre hesaplanır.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = badgeText,
+                        )
+                    }
+                }
+                Text(
+                    text = "${eval.loggedDaysCount}/${eval.totalDaysInPeriod} gün kayıtlı",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // Hero Number & Estimated Weight Impact
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = heroNumber,
+                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
+                    color = accentColor,
+                )
+                Text(
+                    text = heroCaption,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (hasLogs) {
+                    val kg = eval.estimatedWeightChangeKg
+                    val kgSign = if (kg > 0) "+" else ""
+                    val kgText = "$kgSign${TurkishFormatter.formatDecimal(kg, 2)} kg"
+                    val weightDesc = when {
+                        kg < -0.01 -> "Tahmini yağ kaybı: $kgText (7.700 kcal ≈ 1 kg)"
+                        kg > 0.01 -> "Tahmini kilo artışı: $kgText (7.700 kcal ≈ 1 kg)"
+                        else -> "Kilo korunma dengesinde (≈ 0 kg)"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = mizanColors.nestedSurface,
+                    ) {
+                        Text(
+                            text = weightDesc,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            // 3 KPI Metric Tiles
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                EvalMetricTile(
+                    label = "Alınan",
+                    value = "${TurkishFormatter.formatKcal(eval.totalConsumedKcal)} kcal",
+                    sub = if (hasLogs) "Ort. ${TurkishFormatter.formatKcal(eval.avgDailyConsumedKcal)}/gün" else "-",
+                    modifier = Modifier.weight(1f),
+                )
+                EvalMetricTile(
+                    label = "TDEE (Yakılan)",
+                    value = "${TurkishFormatter.formatKcal(eval.totalTdeeLoggedDays)} kcal",
+                    sub = "Ort. ${TurkishFormatter.formatKcal(eval.avgDailyTdee)}/gün",
+                    modifier = Modifier.weight(1f),
+                )
+                EvalMetricTile(
+                    label = "Hedef Uyumu",
+                    value = "${eval.daysIdealOrNear}/${eval.loggedDaysCount.coerceAtLeast(1)} gün",
+                    sub = if (eval.daysOverTarget > 0) "${eval.daysOverTarget} gün aşım" else "Aşım yok",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Planned Deficit vs Actual Deficit Progress
+            if (hasLogs && eval.plannedDeficitLoggedDays > 0.0) {
+                val ratio = (eval.netDeficitVsTdee / eval.plannedDeficitLoggedDays).toFloat().coerceIn(0f, 1.25f)
+                val barProgress by animateFloatAsState(
+                    targetValue = ratio.coerceIn(0f, 1f),
+                    animationSpec = tween(550, easing = FastOutSlowInEasing),
+                    label = "deficit_goal_bar",
+                )
+                val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Hedeflenen açık: ${TurkishFormatter.formatKcal(eval.plannedDeficitLoggedDays)} kcal",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val pct = ((eval.netDeficitVsTdee / eval.plannedDeficitLoggedDays) * 100.0).roundToInt()
+                        Text(
+                            text = if (eval.netDeficitVsTdee >= 0) "%$pct gerçekleşti" else "Fazlada",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = accentColor,
+                        )
+                    }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(MizanShapeTokens.ProgressBar),
+                    ) {
+                        val r = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(color = trackColor, size = size, cornerRadius = r)
+                        if (barProgress > 0.01f) {
+                            drawRoundRect(
+                                color = accentColor,
+                                size = Size(size.width * barProgress, size.height),
+                                cornerRadius = r,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class StatusVisual(
+    val label: String,
+    val badgeBg: Color,
+    val badgeText: Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val accent: Color,
+)
+
+@Composable
+private fun EvalMetricTile(
+    label: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = LocalMizanColors.current.nestedSurface,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PeriodMacroAveragesCard(
+    title: String,
+    eval: PeriodEvaluationSummary,
+    targets: MacroTargets,
+) {
+    val mizanColors = LocalMizanColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Card,
+        color = mizanColors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MacroAvgColumn(
+                    label = "Protein",
+                    avg = eval.avgProteinG,
+                    target = targets.proteinG,
+                    palette = mizanColors.macroProtein,
+                    modifier = Modifier.weight(1f),
+                )
+                MacroAvgColumn(
+                    label = "Karb",
+                    avg = eval.avgCarbsG,
+                    target = targets.carbsG,
+                    palette = mizanColors.macroCarb,
+                    modifier = Modifier.weight(1f),
+                )
+                MacroAvgColumn(
+                    label = "Yağ",
+                    avg = eval.avgFatG,
+                    target = targets.fatG,
+                    palette = mizanColors.macroFat,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacroAvgColumn(
+    label: String,
+    avg: Double,
+    target: Double,
+    palette: MacroPalette,
+    modifier: Modifier = Modifier,
+) {
+    val ratio = if (target > 0.0) (avg / target).toFloat().coerceIn(0f, 1f) else 0f
+    val anim by animateFloatAsState(
+        targetValue = ratio,
+        animationSpec = tween(500, easing = FastOutSlowInEasing),
+        label = "macro_avg_$label",
+    )
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = "${TurkishFormatter.formatMacroGrams(avg)} / ${TurkishFormatter.formatMacroGrams(target)}",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(MizanShapeTokens.ProgressBar),
+        ) {
+            val r = CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(color = palette.container, size = size, cornerRadius = r)
+            if (anim > 0.01f) {
+                drawRoundRect(
+                    color = palette.accent,
+                    size = Size(size.width * anim, size.height),
+                    cornerRadius = r,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklyDailyBreakdownCard(
+    days: List<DayHistoryItem>,
+    onSelectDayMicros: (LocalDate) -> Unit,
+) {
+    val mizanColors = LocalMizanColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Card,
+        color = mizanColors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Gün Gün Kalori Bilançosu",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            days.forEachIndexed { idx, day ->
+                val palette = mizanColors.forStatus(day.lightStatus)
+                val hasLog = day.mealCount > 0
+                val deficit = day.actualDeficitVsTdee
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectDayMicros(day.logDate) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (hasLog) palette.orbCore else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${TurkishFormatter.weekdayFullTr(day.logDate.dayOfWeek)} • ${TurkishFormatter.formatShortDayMonthTr(day.logDate)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (hasLog) {
+                                "${TurkishFormatter.formatKcal(day.consumedKcal)} / TDEE ${TurkishFormatter.formatKcal(day.tdee)} kcal (${day.mealCount} kayıt)"
+                            } else {
+                                "Öğün kaydı yok"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (hasLog) {
+                        val isDeficit = deficit >= 0
+                        val chipBg = if (isDeficit) mizanColors.idealDeficit.badgeBg else mizanColors.overTarget.badgeBg
+                        val chipTxt = if (isDeficit) mizanColors.idealDeficit.badgeText else mizanColors.overTarget.badgeText
+                        val label = if (isDeficit) {
+                            "-${TurkishFormatter.formatKcal(deficit)} açık"
+                        } else {
+                            "+${TurkishFormatter.formatKcal(-deficit)} fazla"
+                        }
+                        Surface(shape = CircleShape, color = chipBg) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = chipTxt,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "—",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
+                if (idx < days.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    )
+                }
+            }
+        }
+    }
+}
 
-                val micros = state.selectedDayDashboard?.micronutrients.orEmpty()
-                val selectedDayMealCount = state.selectedDayDashboard
-                    ?.mealsByType
-                    ?.values
-                    ?.sumOf { it.size }
-                    ?: 0
-                if (state.selectedDayDashboard != null && selectedDayMealCount == 0) {
-                    item(key = "empty_day_notice") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MizanShapeTokens.Input,
-                            color = LocalMizanColors.current.nestedSurface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
+@Composable
+private fun MonthlyWeeksBreakdownCard(
+    weeks: List<WeeklySliceSummary>,
+    onClickWeek: (WeeklySliceSummary) -> Unit,
+) {
+    val mizanColors = LocalMizanColors.current
+    val maxAbsNet = max(
+        500.0,
+        weeks.maxOfOrNull { abs(it.netDeficitVsTdee) } ?: 500.0,
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Card,
+        color = mizanColors.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Hafta Hafta Aylık Dağılım",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Detayını görmek için herhangi bir haftaya dokun",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            weeks.forEachIndexed { idx, slice ->
+                val hasLogs = slice.loggedDays > 0
+                val isDeficit = slice.netDeficitVsTdee >= 0
+                val fillRatio = if (hasLogs) {
+                    (abs(slice.netDeficitVsTdee) / maxAbsNet).toFloat().coerceIn(0.08f, 1f)
+                } else {
+                    0f
+                }
+                val barColor = if (isDeficit) mizanColors.idealDeficit.barFill else mizanColors.overTarget.barFill
+                val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onClickWeek(slice) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Bu gün için henüz öğün kaydı yok.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${slice.weekIndex}. Hafta • ${formatDateRangeTr(slice.startDate, slice.endDate)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (hasLogs) {
+                                    "${slice.loggedDays}/${slice.totalDays} gün • Ort. ${TurkishFormatter.formatKcal(slice.avgConsumedKcal)} kcal/gün"
+                                } else {
+                                    "Bu hafta kayıt yok"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                        if (hasLogs) {
+                            val badgeBg = if (isDeficit) mizanColors.idealDeficit.badgeBg else mizanColors.overTarget.badgeBg
+                            val badgeTxt = if (isDeficit) mizanColors.idealDeficit.badgeText else mizanColors.overTarget.badgeText
+                            val netText = if (isDeficit) {
+                                "-${TurkishFormatter.formatKcal(slice.netDeficitVsTdee)} kcal"
+                            } else {
+                                "+${TurkishFormatter.formatKcal(-slice.netDeficitVsTdee)} kcal"
+                            }
+                            Surface(shape = CircleShape, color = badgeBg) {
+                                Text(
+                                    text = netText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = badgeTxt,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    if (hasLogs) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(MizanShapeTokens.ProgressBar),
+                        ) {
+                            val r = CornerRadius(size.height / 2f, size.height / 2f)
+                            drawRoundRect(color = trackColor, size = size, cornerRadius = r)
+                            drawRoundRect(
+                                color = barColor,
+                                size = Size(size.width * fillRatio, size.height),
+                                cornerRadius = r,
                             )
                         }
                     }
                 }
 
-                items(micros, key = { it.key }) { micro ->
-                    MicroNutrientRowCard(micro = micro)
-                }
-
-                item {
-                    Spacer(modifier = Modifier.height(16.dp))
+                if (idx < weeks.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    )
                 }
             }
         }
@@ -206,6 +1047,7 @@ private fun WeeklyAdherenceCard(
     selectedDate: LocalDate,
     selectedDayDashboard: DailyDashboard?,
     onSelectDate: (LocalDate) -> Unit,
+    onOpenDayMicros: (LocalDate) -> Unit,
 ) {
     val mizanColors = LocalMizanColors.current
     val selectedDayItem = history.days.firstOrNull { it.logDate == selectedDate }
@@ -228,14 +1070,13 @@ private fun WeeklyAdherenceCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Son 7 Gün",
+                    text = "7 Günlük Grafik",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -244,7 +1085,7 @@ private fun WeeklyAdherenceCard(
                     shape = CircleShape,
                 ) {
                     Text(
-                        text = "${history.daysOnTarget}/${history.daysCount} gün ideal açıkta",
+                        text = "${history.daysOnTarget}/${history.daysCount} gün hedefte",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = mizanColors.idealDeficit.badgeText,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -254,7 +1095,10 @@ private fun WeeklyAdherenceCard(
 
             // Selected Day Summary Strip
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onOpenDayMicros(selectedDate) },
                 shape = RoundedCornerShape(12.dp),
                 color = mizanColors.nestedSurface,
             ) {
@@ -263,36 +1107,50 @@ private fun WeeklyAdherenceCard(
                     selectedDayItem != null && selectedDayItem.mealCount > 0 -> {
                         val dayName = TurkishFormatter.weekdayFullTr(selectedDayItem.logDate.dayOfWeek)
                         val consumedStr = TurkishFormatter.formatKcal(selectedDayItem.consumedKcal)
-                        val targetStr = TurkishFormatter.formatKcal(selectedDayItem.dailyCalorieTarget)
-                        val diff = selectedDayItem.dailyCalorieTarget - selectedDayItem.consumedKcal
+                        val tdeeStr = TurkishFormatter.formatKcal(selectedDayItem.tdee)
+                        val diff = selectedDayItem.actualDeficitVsTdee
                         val diffStr = if (diff >= 0) {
                             "${TurkishFormatter.formatKcal(diff)} kcal açık"
                         } else {
                             "${TurkishFormatter.formatKcal(-diff)} kcal fazla"
                         }
-                        "$dayName • $consumedStr / $targetStr kcal • $diffStr"
+                        "$dayName • $consumedStr / TDEE $tdeeStr • $diffStr"
                     }
                     selectedDayItem == null && selectedDayDashboard != null && dashboardMealCount > 0 -> {
                         val dayName = TurkishFormatter.weekdayFullTr(selectedDate.dayOfWeek)
                         val status = selectedDayDashboard.calorieStatus
                         val consumedStr = TurkishFormatter.formatKcal(status.consumedKcal)
-                        val targetStr = TurkishFormatter.formatKcal(status.dailyCalorieTarget)
-                        val diff = status.dailyCalorieTarget - status.consumedKcal
+                        val tdeeStr = TurkishFormatter.formatKcal(status.tdee)
+                        val diff = status.actualDeficitVsTdee
                         val diffStr = if (diff >= 0) {
                             "${TurkishFormatter.formatKcal(diff)} kcal açık"
                         } else {
                             "${TurkishFormatter.formatKcal(-diff)} kcal fazla"
                         }
-                        "$dayName • $consumedStr / $targetStr kcal • $diffStr"
+                        "$dayName • $consumedStr / TDEE $tdeeStr • $diffStr"
                     }
                     else -> "${TurkishFormatter.weekdayFullTr(selectedDate.dayOfWeek)} • Henüz öğün kaydı yok"
                 }
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Mikro besinler",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
 
             // 7-Day Bar Chart with Dashed Target Line
@@ -301,7 +1159,6 @@ private fun WeeklyAdherenceCard(
                     .fillMaxWidth()
                     .height(148.dp),
             ) {
-                // Dashed target reference line across the chart bar area (top 100dp)
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -317,9 +1174,8 @@ private fun WeeklyAdherenceCard(
                     )
                 }
 
-                // Target kcal label on top-right near dashed line
                 Text(
-                    text = TurkishFormatter.formatKcal(targetKcal),
+                    text = "Hedef ${TurkishFormatter.formatKcal(targetKcal)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
@@ -327,7 +1183,6 @@ private fun WeeklyAdherenceCard(
                         .padding(top = 4.dp),
                 )
 
-                // 7 Tappable Day Columns
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -497,7 +1352,6 @@ private fun MicroNutrientRowCard(
                 }
             }
 
-            // 6dp rounded progress bar
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()

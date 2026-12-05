@@ -425,7 +425,7 @@ fun CalorieLightHeroCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Günlük 8 Mikro Besin Özeti",
+                    text = "Haftalık / Aylık Analiz & Mikro",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )

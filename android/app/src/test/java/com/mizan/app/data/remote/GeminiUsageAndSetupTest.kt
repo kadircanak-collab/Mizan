@@ -61,4 +61,25 @@ class GeminiUsageAndSetupTest {
         assertEquals("<$0,01", formatUsd(0.004))
         assertEquals("$1,25", formatUsd(1.25))
     }
+
+    @Test
+    fun `AVAILABLE_MODELS includes free and paid models with accurate lookup and pricing`() {
+        val models = DirectGeminiService.AVAILABLE_MODELS
+        assertTrue(models.any { it.id == "gemini-3.5-flash-lite" && it.isFreeTier })
+        assertTrue(models.any { it.id == "gemini-3.8-flash" && it.isFreeTier })
+        assertTrue(models.any { it.id == "gemini-4-neon" && !it.isFreeTier })
+
+        val flash38 = DirectGeminiService.findModelOption("gemini-3.8-flash")
+        assertEquals("Ücretsiz", flash38.tierLabelTr)
+
+        val neon = DirectGeminiService.findModelOption("gemini-4-neon")
+        assertEquals("Ücretli", neon.tierLabelTr)
+        assertFalse(neon.isFreeTier)
+
+        val hydroCost = DirectGeminiService.estimateCostUsd("gemini-4-hydrogen", 1_000_000, 1_000_000)
+        assertEquals(9.0, hydroCost, 0.0001)
+
+        val neonCost = DirectGeminiService.estimateCostUsd("gemini-4-neon", 1_000_000, 1_000_000)
+        assertEquals(18.0, neonCost, 0.0001)
+    }
 }

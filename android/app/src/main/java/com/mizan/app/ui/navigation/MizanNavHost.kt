@@ -205,6 +205,7 @@ fun MizanNavHost(
         onInstallNow = { apkFile ->
             appUpdateChecker.launchApkInstaller(apkFile)
         },
+        onOpenPermissionSettings = appUpdateChecker::openInstallPermissionSettings,
         onDismiss = appUpdateChecker::dismissDialog,
     )
 }

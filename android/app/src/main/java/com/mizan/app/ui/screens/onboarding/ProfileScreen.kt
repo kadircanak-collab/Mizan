@@ -89,6 +89,7 @@ import com.mizan.app.domain.model.Sex
 import com.mizan.app.domain.util.TurkishFormatter
 import com.mizan.app.ui.components.GeminiKeySetupDialog
 import com.mizan.app.ui.components.GeminiLinks
+import com.mizan.app.ui.components.GeminiModelSelectorRow
 import com.mizan.app.ui.components.formatTokens
 import com.mizan.app.ui.components.formatUsd
 import com.mizan.app.ui.theme.LocalMizanColors
@@ -333,6 +334,7 @@ fun ProfileScreen(
                     isTesting = state.isTestingAi,
                     statusMessage = state.aiStatusMessage,
                     onOpenSetup = viewModel::openGeminiSetupDialog,
+                    onModelChange = viewModel::onAiModelChange,
                     onSearchGroundingChange = viewModel::onAiSearchGroundingChange,
                     onTest = viewModel::testAiSettings,
                     onRemoveKey = viewModel::removeGeminiKey,
@@ -936,6 +938,7 @@ private fun GeminiAiSettingsCard(
     isTesting: Boolean,
     statusMessage: String?,
     onOpenSetup: () -> Unit,
+    onModelChange: (String) -> Unit,
     onSearchGroundingChange: (Boolean) -> Unit,
     onTest: () -> Unit,
     onRemoveKey: () -> Unit,
@@ -1049,6 +1052,13 @@ private fun GeminiAiSettingsCard(
                             }
                         }
                     } else {
+                        // Model selector dropdown
+                        GeminiModelSelectorRow(
+                            selectedModelId = modelName,
+                            onSelectModel = onModelChange,
+                            label = "Varsayılan Model",
+                        )
+
                         // Usage & Quota Summary Box
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -1356,13 +1366,15 @@ private fun AppUpdateSettingsCard(
     val mizanColors = LocalMizanColors.current
     val isChecking = updateState is UpdateUiState.Checking
     val statusText = when (updateState) {
-        is UpdateUiState.Checking -> "GitHub kontrol ediliyor..."
+        is UpdateUiState.Checking -> "Güncellemeler kontrol ediliyor..."
         is UpdateUiState.UpToDate -> "En güncel sürümü kullanıyorsun (v${updateState.currentVersion})"
         is UpdateUiState.Available -> "Yeni sürüm bulundu: v${updateState.release.versionName}"
-        is UpdateUiState.Downloading -> "İndiriliyor..."
+        is UpdateUiState.Downloading -> "İndiriliyor... %${(updateState.progress * 100f).roundToInt()}"
+        is UpdateUiState.AwaitingPermission -> "Yükleme izni bekleniyor (v${updateState.release.versionName})"
+        is UpdateUiState.Installing -> "Kurulum hazırlanıyor..."
         is UpdateUiState.ReadyToInstall -> "Kuruluma hazır (v${updateState.release.versionName})"
         is UpdateUiState.Error -> updateState.messageTr
-        UpdateUiState.Idle -> "GitHub Releases üzerinden otomatik güncelleme"
+        UpdateUiState.Idle -> "Uygulama içi otomatik güncelleme"
     }
 
     Surface(

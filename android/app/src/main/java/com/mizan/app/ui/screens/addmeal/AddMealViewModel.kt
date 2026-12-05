@@ -79,6 +79,7 @@ data class AddMealUiState(
     // Tab 1: Voice & Natural Language (Catalog first, Gemini fallback)
     val nlInput: String = "",
     val geminiConfigured: Boolean = false,
+    val selectedAiModel: String = "gemini-3.5-flash-lite",
     val parserSource: String? = null,
     val aiNoteTr: String? = null,
     val aiUsage: AiCallUsage? = null,
@@ -149,6 +150,7 @@ class AddMealViewModel(
                 _uiState.update {
                     it.copy(
                         geminiConfigured = ai.configured,
+                        selectedAiModel = ai.model,
                         aiUsageStats = ai.usage,
                     )
                 }
@@ -211,6 +213,21 @@ class AddMealViewModel(
 
     fun onVoiceError(message: String) {
         _uiState.update { it.copy(errorMessage = message) }
+    }
+
+    fun selectAiModel(modelId: String) {
+        val prev = _uiState.value
+        _uiState.update { it.copy(selectedAiModel = modelId, aiErrorTr = null) }
+        viewModelScope.launch {
+            repository.updateAiSettings(model = modelId)
+            // If user already parsed with Gemini/cache or hit an error, immediately re-analyze with the new model
+            val usedAiOrFailed = prev.parserSource in setOf("gemini", "ai_cache", "hybrid") ||
+                !prev.aiErrorTr.isNullOrBlank() ||
+                prev.unrecognizedItems.isNotEmpty()
+            if (prev.hasAttemptedParse && prev.nlInput.isNotBlank() && usedAiOrFailed) {
+                analyzeNaturalLanguage()
+            }
+        }
     }
 
     fun openGeminiSetupDialog() {

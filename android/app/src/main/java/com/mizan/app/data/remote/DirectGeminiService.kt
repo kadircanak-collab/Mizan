@@ -10,6 +10,7 @@ import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.AiCallUsage
 import com.mizan.app.domain.model.AiSettings
 import com.mizan.app.domain.model.AiTestResult
+import com.mizan.app.domain.model.GeminiModelOption
 import com.mizan.app.domain.model.NutritionTotals
 import com.mizan.app.domain.model.ParsedIngredientPreview
 import com.mizan.app.domain.model.ParsedMealPreview
@@ -87,9 +88,14 @@ class DirectGeminiService(
         bypassCache: Boolean = false,
     ): DirectGeminiParseResult? {
         lastFailureTr = null
+        val apiKey = prefs?.getAiApiKey() ?: return null
+        val configuredModel = prefs.getAiModel()
+        val useSearch = prefs.isAiSearchGroundingEnabled()
+
         val normKey = normalizeCacheKey(userText)
-        if (!bypassCache && normKey.isNotEmpty()) {
-            val cached = synchronized(memoryCache) { memoryCache[normKey] }
+        val modelCacheKey = if (normKey.isNotEmpty()) "$configuredModel::$normKey" else ""
+        if (!bypassCache && modelCacheKey.isNotEmpty()) {
+            val cached = synchronized(memoryCache) { memoryCache[modelCacheKey] }
             if (cached != null && cached.meals.isNotEmpty()) {
                 return DirectGeminiParseResult(
                     meals = cached.meals,
@@ -99,10 +105,9 @@ class DirectGeminiService(
             }
         }
 
-        val apiKey = prefs?.getAiApiKey() ?: return null
-        val configuredModel = prefs.getAiModel()
-        val useSearch = prefs.isAiSearchGroundingEnabled()
-
+        val selectedOption = findModelOption(configuredModel)
+        // Only fall back to other models if the chosen model ID returns 404 (deprecated/unavailable).
+        // Never overwrite the user's saved model preference silently.
         val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
         var responseJson: String? = null
         var usedModel = configuredModel
@@ -114,9 +119,6 @@ class DirectGeminiService(
             lastCode = code
             if (code == 200 && body != null) {
                 responseJson = body
-                if (modelName != configuredModel) {
-                    prefs.saveAiModel(modelName)
-                }
                 break
             }
             // Retry without Google Search grounding if unsupported/rate-limited on free tier
@@ -125,20 +127,18 @@ class DirectGeminiService(
                 lastCode = retryCode
                 if (retryCode == 200 && retryBody != null) {
                     responseJson = retryBody
-                    if (modelName != configuredModel) {
-                        prefs.saveAiModel(modelName)
-                    }
                     break
                 }
             }
-            if (code in setOf(401, 403)) {
-                lastFailureTr = failureMessageFor(code)
+            // Stop immediately on auth / quota / paid-tier errors so the user sees why their chosen model failed
+            if (code != 404) {
+                lastFailureTr = failureMessageFor(code, selectedOption)
                 return null
             }
         }
 
         val rawResponse = responseJson ?: run {
-            lastFailureTr = failureMessageFor(lastCode)
+            lastFailureTr = failureMessageFor(lastCode, selectedOption)
             return null
         }
         val usage = extractUsage(rawResponse, usedModel)
@@ -155,13 +155,14 @@ class DirectGeminiService(
             return null
         }
 
+        val usedDisplayName = findModelOption(usedModel).displayName
         val aiNote = parsedObj.get("ai_note_tr")?.takeIf { !it.isJsonNull }?.asString?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "Gemini AI ($usedModel) tarafından standart porsiyon ve malzemelere göre tahmin edildi. Onaylamadan önce düzenleyebilirsin."
+            ?: "$usedDisplayName tarafından standart porsiyon ve malzemelere göre tahmin edildi. Onaylamadan önce düzenleyebilirsin."
 
-        if (normKey.isNotEmpty()) {
+        if (modelCacheKey.isNotEmpty()) {
             synchronized(memoryCache) {
-                memoryCache[normKey] = CachedAiRecipeRecord(aiNoteTr = aiNote, meals = meals)
+                memoryCache[modelCacheKey] = CachedAiRecipeRecord(aiNoteTr = aiNote, meals = meals)
                 prefs.saveAiRecipeCache(memoryCache)
             }
         }
@@ -174,11 +175,16 @@ class DirectGeminiService(
         )
     }
 
-    private fun failureMessageFor(code: Int): String = when (code) {
-        401, 403 -> "Gemini API anahtarı geçersiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını yeniden ekle."
-        429 -> "Gemini kullanım limitine ulaşıldı. Ücretsiz kota dakikalık/günlük olarak yenilenir; biraz sonra tekrar dene."
-        -1 -> "Gemini'ye ulaşılamadı. İnternet bağlantını kontrol et."
-        else -> "Gemini şu an yanıt vermedi (HTTP $code). Biraz sonra tekrar dene."
+    private fun failureMessageFor(code: Int, model: GeminiModelOption): String = when {
+        code == 401 -> "Gemini API anahtarı geçersiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını yeniden ekle."
+        code == 403 && !model.isFreeTier ->
+            "${model.displayName} ücretli katman gerektiriyor. Ücretsiz kullanım için model menüsünden Gemini 3.8 Flash seçebilirsin."
+        code == 403 -> "Gemini API anahtarı yetkisiz görünüyor. Profil → Yapay Zeka bölümünden anahtarını kontrol et."
+        code == 429 && !model.isFreeTier ->
+            "${model.displayName} için kota/faturalandırma limitine ulaşıldı. Ücretsiz modellerden Gemini 3.8 Flash seçebilir veya biraz sonra tekrar deneyebilirsin."
+        code == 429 -> "Gemini kullanım limitine ulaşıldı. Ücretsiz kota dakikalık/günlük olarak yenilenir; biraz sonra tekrar dene."
+        code == -1 -> "Gemini'ye ulaşılamadı. İnternet bağlantını kontrol et."
+        else -> "${model.displayName} şu an yanıt vermedi (HTTP $code). Farklı bir model seçip tekrar deneyebilirsin."
     }
 
     /** Reads `usageMetadata` (prompt + output + thinking tokens) and estimates the cost. */
@@ -229,26 +235,38 @@ class DirectGeminiService(
                     .url(url)
                     .post(pingPayload.toRequestBody(jsonMediaType))
                     .build()
+                var shouldStop = false
                 httpClient.newCall(req).execute().use { resp ->
                     lastCode = resp.code
                     if (resp.code == 200) {
-                        if (modelName != configuredModel) {
-                            prefs?.saveAiModel(modelName)
-                        }
+                        val displayName = findModelOption(modelName).displayName
                         return AiTestResult(
                             ok = true,
                             model = modelName,
-                            messageTr = "Gemini bağlantısı başarılı! ($modelName)",
+                            messageTr = "Gemini bağlantısı başarılı! ($displayName)",
                         )
                     }
-                    if (resp.code in setOf(401, 403)) {
+                    if (resp.code == 401) {
                         return AiTestResult(
                             ok = false,
                             model = modelName,
-                            messageTr = "API anahtarı geçersiz veya yetkisiz. Lütfen anahtarı kontrol et.",
+                            messageTr = "API anahtarı geçersiz. Lütfen anahtarı kontrol et.",
                         )
                     }
+                    if (resp.code == 403) {
+                        val opt = findModelOption(modelName)
+                        val msg = if (!opt.isFreeTier) {
+                            "${opt.displayName} ücretli katman gerektiriyor. Ücretsiz katmanda Gemini 3.8 Flash veya 3.5 Flash-Lite seçebilirsin."
+                        } else {
+                            "API anahtarı yetkisiz. Lütfen anahtarı kontrol et."
+                        }
+                        return AiTestResult(ok = false, model = modelName, messageTr = msg)
+                    }
+                    if (resp.code != 404) {
+                        shouldStop = true
+                    }
                 }
+                if (shouldStop) break
             } catch (e: Exception) {
                 lastErr = e.localizedMessage ?: e.javaClass.simpleName
             }
@@ -491,9 +509,57 @@ class DirectGeminiService(
         runCatching { get(key)?.takeIf { !it.isJsonNull }?.asDouble ?: default }.getOrDefault(default)
 
     companion object {
+        val AVAILABLE_MODELS: List<GeminiModelOption> = listOf(
+            GeminiModelOption(
+                id = "gemini-3.5-flash-lite",
+                displayName = "Gemini 3.5 Flash-Lite",
+                isFreeTier = true,
+                tierLabelTr = "Ücretsiz",
+                descriptionTr = "En hızlı ve ekonomik • temel yemekler için ideal",
+            ),
+            GeminiModelOption(
+                id = "gemini-3.6-flash",
+                displayName = "Gemini 3.6 Flash",
+                isFreeTier = true,
+                tierLabelTr = "Ücretsiz",
+                descriptionTr = "Dengeli hız ve daha iyi tarif ayrıştırma",
+            ),
+            GeminiModelOption(
+                id = "gemini-3.8-flash",
+                displayName = "Gemini 3.8 Flash",
+                isFreeTier = true,
+                tierLabelTr = "Ücretsiz",
+                descriptionTr = "Karmaşık Türk yemeklerinde en güçlü ücretsiz model",
+            ),
+            GeminiModelOption(
+                id = "gemini-4-hydrogen",
+                displayName = "Gemini 4 Hydrogen",
+                isFreeTier = false,
+                tierLabelTr = "Ücretli",
+                descriptionTr = "Üst seviye hızlı akıl yürütme (faturalı hesap)",
+            ),
+            GeminiModelOption(
+                id = "gemini-4-neon",
+                displayName = "Gemini 4 Neon",
+                isFreeTier = false,
+                tierLabelTr = "Ücretli",
+                descriptionTr = "En yüksek hassasiyet ve detaylı analiz (faturalı hesap)",
+            ),
+        )
+
+        fun findModelOption(modelId: String): GeminiModelOption =
+            AVAILABLE_MODELS.firstOrNull { it.id == modelId }
+                ?: GeminiModelOption(
+                    id = modelId,
+                    displayName = modelId,
+                    isFreeTier = modelId.contains("flash", ignoreCase = true),
+                    tierLabelTr = if (modelId.contains("flash", ignoreCase = true)) "Ücretsiz" else "Ücretli",
+                    descriptionTr = "Özel Gemini modeli",
+                )
+
         val FALLBACK_MODELS = listOf(
             "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
+            "gemini-3.6-flash",
             "gemini-3.8-flash",
             "gemini-flash-latest",
         )
@@ -514,10 +580,12 @@ class DirectGeminiService(
          * "tahmini maliyet" hint; on the free tier the real cost is $0.
          */
         fun estimateCostUsd(model: String, inputTokens: Int, outputTokens: Int): Double {
+            val m = model.lowercase()
             val (inPrice, outPrice) = when {
-                model.contains("lite") -> 0.30 to 2.50
-                model.contains("flash") -> 0.75 to 3.75
-                else -> 1.50 to 7.50
+                m.contains("lite") -> 0.30 to 2.50
+                m.contains("flash") -> 0.75 to 3.75
+                m.contains("hydrogen") -> 1.50 to 7.50
+                else -> 3.00 to 15.00
             }
             return inputTokens / 1_000_000.0 * inPrice + outputTokens / 1_000_000.0 * outPrice
         }

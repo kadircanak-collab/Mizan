@@ -1,7 +1,9 @@
 package com.mizan.app.data.remote
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
@@ -35,6 +38,8 @@ sealed interface UpdateUiState {
     data class UpToDate(val currentVersion: String) : UpdateUiState
     data class Available(val release: AppReleaseInfo) : UpdateUiState
     data class Downloading(val release: AppReleaseInfo, val progress: Float) : UpdateUiState
+    data class AwaitingPermission(val release: AppReleaseInfo, val apkFile: File) : UpdateUiState
+    data class Installing(val release: AppReleaseInfo, val apkFile: File) : UpdateUiState
     data class ReadyToInstall(val release: AppReleaseInfo, val apkFile: File) : UpdateUiState
     data class Error(val messageTr: String) : UpdateUiState
 }
@@ -161,25 +166,109 @@ class AppUpdateChecker(
             }
 
             _uiState.value = UpdateUiState.ReadyToInstall(release, targetFile)
-            launchApkInstaller(targetFile)
+            launchApkInstaller(targetFile, release)
         } catch (e: Exception) {
             _uiState.value = UpdateUiState.Error("İndirme sırasında hata oluştu: ${e.localizedMessage ?: "Bilinmeyen hata"}")
         }
     }
 
-    fun launchApkInstaller(apkFile: File): Boolean {
+    /**
+     * Called from [MainActivity.onResume]: if the user just enabled "Install unknown apps"
+     * permission and pressed Back to Mizan, resume installing automatically.
+     */
+    fun resumePendingInstallIfPermitted() {
+        val current = _uiState.value
+        if (current is UpdateUiState.AwaitingPermission &&
+            current.apkFile.exists() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || appContext.packageManager.canRequestPackageInstalls())
+        ) {
+            launchApkInstaller(current.apkFile, current.release)
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { appContext.startActivity(permIntent) }
+        }
+    }
+
+    fun launchApkInstaller(apkFile: File, releaseOverride: AppReleaseInfo? = null): Boolean {
+        val release = releaseOverride ?: currentReleaseOrNull()
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !appContext.packageManager.canRequestPackageInstalls()
             ) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${appContext.packageName}"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                appContext.startActivity(permIntent)
+                if (release != null) {
+                    _uiState.value = UpdateUiState.AwaitingPermission(release, apkFile)
+                }
+                openInstallPermissionSettings()
                 return false
             }
 
+            if (release != null) {
+                _uiState.value = UpdateUiState.Installing(release, apkFile)
+            }
+
+            // Primary path: Android PackageInstaller Session API (pops native system "Güncelle"
+            // dialog directly inside Mizan, never opens Chrome or File Manager)
+            val sessionStarted = runCatching { installViaPackageInstallerSession(apkFile) }.getOrDefault(false)
+            if (sessionStarted) {
+                true
+            } else {
+                // Automatic fallback: FileProvider ACTION_VIEW
+                launchViaFileProviderIntent(apkFile)
+            }
+        } catch (e: Exception) {
+            _uiState.value = UpdateUiState.Error("Kurulum başlatılamadı: ${e.localizedMessage ?: "Yetki gerekli"}")
+            false
+        }
+    }
+
+    private fun installViaPackageInstallerSession(apkFile: File): Boolean {
+        val installer = appContext.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(appContext.packageName)
+            setSize(apkFile.length())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val sessionId = installer.createSession(params)
+        var session: PackageInstaller.Session? = null
+        try {
+            session = installer.openSession(sessionId)
+            FileInputStream(apkFile).use { input ->
+                session.openWrite("mizan_update.apk", 0, apkFile.length()).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        output.write(buf, 0, read)
+                    }
+                    session.fsync(output)
+                }
+            }
+            val callbackIntent = Intent(appContext, ApkInstallReceiver::class.java).apply {
+                action = ApkInstallReceiver.ACTION_APK_INSTALL_RESULT
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val pendingIntent = PendingIntent.getBroadcast(appContext, sessionId, callbackIntent, flags)
+            session.commit(pendingIntent.intentSender)
+            return true
+        } catch (e: Exception) {
+            runCatching { session?.abandon() }
+            throw e
+        } finally {
+            runCatching { session?.close() }
+        }
+    }
+
+    fun launchViaFileProviderIntent(apkFile: File): Boolean {
+        return try {
             val contentUri = FileProvider.getUriForFile(
                 appContext,
                 "${appContext.packageName}.fileprovider",
@@ -196,6 +285,39 @@ class AppUpdateChecker(
             _uiState.value = UpdateUiState.Error("Kurulum başlatılamadı: ${e.localizedMessage ?: "Yetki gerekli"}")
             false
         }
+    }
+
+    fun onSessionInstallSuccess() {
+        _uiState.value = UpdateUiState.Idle
+    }
+
+    fun onSessionInstallAborted() {
+        val current = _uiState.value
+        if (current is UpdateUiState.Installing) {
+            _uiState.value = UpdateUiState.ReadyToInstall(current.release, current.apkFile)
+        }
+    }
+
+    fun onSessionInstallFailed(messageTr: String) {
+        val current = _uiState.value
+        if (current is UpdateUiState.Installing && current.apkFile.exists()) {
+            // Try fallback installer once if PackageInstaller failed on custom OEM ROM
+            val openedFallback = launchViaFileProviderIntent(current.apkFile)
+            if (openedFallback) {
+                _uiState.value = UpdateUiState.ReadyToInstall(current.release, current.apkFile)
+                return
+            }
+        }
+        _uiState.value = UpdateUiState.Error(messageTr)
+    }
+
+    private fun currentReleaseOrNull(): AppReleaseInfo? = when (val s = _uiState.value) {
+        is UpdateUiState.Available -> s.release
+        is UpdateUiState.Downloading -> s.release
+        is UpdateUiState.AwaitingPermission -> s.release
+        is UpdateUiState.Installing -> s.release
+        is UpdateUiState.ReadyToInstall -> s.release
+        else -> null
     }
 
     fun dismissDialog() {

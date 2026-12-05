@@ -3,12 +3,18 @@ package com.mizan.app.domain.calculator
 import com.mizan.app.domain.model.ActivityLevel
 import com.mizan.app.domain.model.CalorieLightStatus
 import com.mizan.app.domain.model.CalorieStatus
+import com.mizan.app.domain.model.DayHistoryItem
+import com.mizan.app.domain.model.HistorySummary
 import com.mizan.app.domain.model.MacroTargets
 import com.mizan.app.domain.model.MealEntry
 import com.mizan.app.domain.model.MetabolismMetrics
 import com.mizan.app.domain.model.MicronutrientProgress
 import com.mizan.app.domain.model.NutritionTotals
+import com.mizan.app.domain.model.PeriodEvaluationSummary
 import com.mizan.app.domain.model.Sex
+import com.mizan.app.domain.model.WeeklySliceSummary
+import java.time.DayOfWeek
+import java.time.temporal.TemporalAdjusters
 import com.mizan.app.domain.util.TurkishFormatter
 import kotlin.math.abs
 import kotlin.math.max
@@ -219,5 +225,91 @@ object MetabolismCalculator {
         }
         val best = contributions.maxByOrNull { it.value } ?: return null
         return if (best.value > 0.0) best.key to round2(best.value) else null
+    }
+
+    const val KCAL_PER_KG_BODY_FAT = 7700.0
+
+    /**
+     * Evaluates a weekly or monthly history period strictly on days that have at least one
+     * meal logged, so unlogged/future days do not inflate the calorie deficit.
+     */
+    fun evaluatePeriod(history: HistorySummary): PeriodEvaluationSummary {
+        val logged = history.days.filter { it.mealCount > 0 }
+        val loggedCount = logged.size
+
+        val totalConsumed = round1(logged.sumOf { it.consumedKcal })
+        val totalTdee = round1(logged.sumOf { it.tdee })
+        val totalTarget = round1(logged.sumOf { it.dailyCalorieTarget })
+        val netDeficitVsTdee = round1(totalTdee - totalConsumed)
+        val netDiffVsTarget = round1(totalTarget - totalConsumed)
+        val plannedDeficit = round1(totalTdee - totalTarget)
+        val estimatedWeightChangeKg = round2(-netDeficitVsTdee / KCAL_PER_KG_BODY_FAT)
+
+        val avgConsumed = if (loggedCount > 0) round1(totalConsumed / loggedCount) else 0.0
+        val avgTdee = if (loggedCount > 0) round1(totalTdee / loggedCount) else (history.days.lastOrNull()?.tdee ?: 0.0)
+        val avgDeficit = if (loggedCount > 0) round1(netDeficitVsTdee / loggedCount) else 0.0
+        val avgProtein = if (loggedCount > 0) round1(logged.sumOf { it.proteinG } / loggedCount) else 0.0
+        val avgCarbs = if (loggedCount > 0) round1(logged.sumOf { it.carbsG } / loggedCount) else 0.0
+        val avgFat = if (loggedCount > 0) round1(logged.sumOf { it.fatG } / loggedCount) else 0.0
+
+        val daysIdealOrNear = logged.count {
+            it.lightStatus == CalorieLightStatus.IDEAL_DEFICIT || it.lightStatus == CalorieLightStatus.NEAR_TARGET
+        }
+        val daysOverTarget = logged.count { it.lightStatus == CalorieLightStatus.OVER_TARGET }
+
+        return PeriodEvaluationSummary(
+            startDate = history.startDate,
+            endDate = history.endDate,
+            totalDaysInPeriod = history.days.size,
+            loggedDaysCount = loggedCount,
+            totalConsumedKcal = totalConsumed,
+            totalTdeeLoggedDays = totalTdee,
+            totalTargetLoggedDays = totalTarget,
+            netDeficitVsTdee = netDeficitVsTdee,
+            netDiffVsTarget = netDiffVsTarget,
+            plannedDeficitLoggedDays = plannedDeficit,
+            estimatedWeightChangeKg = estimatedWeightChangeKg,
+            avgDailyConsumedKcal = avgConsumed,
+            avgDailyTdee = avgTdee,
+            avgDailyDeficitVsTdee = avgDeficit,
+            avgProteinG = avgProtein,
+            avgCarbsG = avgCarbs,
+            avgFatG = avgFat,
+            daysIdealOrNear = daysIdealOrNear,
+            daysOverTarget = daysOverTarget,
+            days = history.days,
+        )
+    }
+
+    /** Groups a month's daily history items into Monday-anchored calendar weeks. */
+    fun sliceMonthIntoWeeks(days: List<DayHistoryItem>): List<WeeklySliceSummary> {
+        if (days.isEmpty()) return emptyList()
+        val grouped = days.groupBy { it.logDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
+        return grouped.entries
+            .sortedBy { it.key }
+            .mapIndexed { idx, (_, weekDays) ->
+                val sorted = weekDays.sortedBy { it.logDate }
+                val logged = sorted.filter { it.mealCount > 0 }
+                val totalConsumed = round1(logged.sumOf { it.consumedKcal })
+                val totalTdee = round1(logged.sumOf { it.tdee })
+                val netDeficit = round1(totalTdee - totalConsumed)
+                val avgConsumed = if (logged.isNotEmpty()) round1(totalConsumed / logged.size) else 0.0
+                val onTarget = logged.count {
+                    it.lightStatus == CalorieLightStatus.IDEAL_DEFICIT ||
+                        it.lightStatus == CalorieLightStatus.NEAR_TARGET
+                }
+                WeeklySliceSummary(
+                    weekIndex = idx + 1,
+                    startDate = sorted.first().logDate,
+                    endDate = sorted.last().logDate,
+                    totalDays = sorted.size,
+                    loggedDays = logged.size,
+                    totalConsumedKcal = totalConsumed,
+                    totalTdeeLoggedDays = totalTdee,
+                    netDeficitVsTdee = netDeficit,
+                    avgConsumedKcal = avgConsumed,
+                    daysOnTarget = onTarget,
+                )
+            }
     }
 }

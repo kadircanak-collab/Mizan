@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -159,6 +160,14 @@ fun DashboardScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { onOpenHistory(state.selectedDate) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.BarChart,
+                            contentDescription = "Haftalık ve aylık değerlendirme",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                     IconButton(
                         onClick = {
                             scope.launch {
@@ -172,7 +181,7 @@ fun DashboardScreen(
                         Icon(
                             imageVector = Icons.Rounded.FileDownload,
                             contentDescription = "Gemini çıktısı içe aktar",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp),
                         )
                     }

@@ -1,6 +1,7 @@
 package com.mizan.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,16 +18,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,8 +59,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.mizan.app.data.remote.DirectGeminiService
 import com.mizan.app.domain.model.AiCallUsage
 import com.mizan.app.domain.model.AiUsageStats
+import com.mizan.app.domain.model.GeminiModelOption
 import com.mizan.app.domain.util.TurkishFormatter
 import com.mizan.app.ui.theme.MizanShapeTokens
 import java.util.Locale
@@ -337,6 +346,160 @@ private fun SetupStep(
 }
 
 // -------------------------------------------------------------------------
+// Gemini Model Selector (Dropdown menu with Free / Paid badges & descriptions)
+// -------------------------------------------------------------------------
+
+@Composable
+fun GeminiModelSelectorRow(
+    selectedModelId: String,
+    onSelectModel: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "Gemini Modeli",
+    models: List<GeminiModelOption> = DirectGeminiService.AVAILABLE_MODELS,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = remember(selectedModelId, models) {
+        models.firstOrNull { it.id == selectedModelId } ?: DirectGeminiService.findModelOption(selectedModelId)
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = current.displayName,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        ModelTierPill(isFreeTier = current.isFreeTier, label = current.tierLabelTr)
+                    }
+                    Text(
+                        text = "$label • ${current.descriptionTr}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Model seç",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(0.88f),
+        ) {
+            models.forEachIndexed { index, option ->
+                val isSelected = option.id == current.id
+                DropdownMenuItem(
+                    text = {
+                        Column(
+                            modifier = Modifier.padding(vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = option.displayName,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                ModelTierPill(isFreeTier = option.isFreeTier, label = option.tierLabelTr)
+                            }
+                            Text(
+                                text = option.descriptionTr,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Seçili",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        if (option.id != selectedModelId) {
+                            onSelectModel(option.id)
+                        }
+                    },
+                )
+                if (index < models.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelTierPill(isFreeTier: Boolean, label: String) {
+    Surface(
+        shape = CircleShape,
+        color = if (isFreeTier) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.tertiaryContainer
+        },
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isFreeTier) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            },
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
+}
+
+// -------------------------------------------------------------------------
 // Token usage presentation
 // -------------------------------------------------------------------------
 
@@ -360,9 +523,10 @@ fun AiUsageFooter(
     modifier: Modifier = Modifier,
 ) {
     val uriHandler = LocalUriHandler.current
+    val modelDisplay = lastUsage?.let { DirectGeminiService.findModelOption(it.model).displayName }
     val headline = when {
         lastUsage != null ->
-            "Bu analiz: ${formatTokens(lastUsage.totalTokens.toLong())} token kullanıldı " +
+            "$modelDisplay • ${formatTokens(lastUsage.totalTokens.toLong())} token kullanıldı " +
                 "(${formatTokens(lastUsage.inputTokens.toLong())} giriş + ${formatTokens(lastUsage.outputTokens.toLong())} çıkış)"
         parserSource == "ai_cache" -> "Bu analiz: daha önce sorulduğu için önbellekten geldi • 0 token (ücretsiz)"
         parserSource != null -> "Bu analiz: Mizan kataloğundan çekildi • 0 token (ücretsiz)"

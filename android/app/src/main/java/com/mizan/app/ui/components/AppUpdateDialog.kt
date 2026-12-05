@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ fun AppUpdateDialog(
     currentVersion: String,
     onStartDownload: (AppReleaseInfo) -> Unit,
     onInstallNow: (File) -> Unit,
+    onOpenPermissionSettings: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     when (state) {
@@ -131,6 +133,69 @@ fun AppUpdateDialog(
                     }
                 },
                 confirmButton = {},
+            )
+        }
+
+        is UpdateUiState.AwaitingPermission -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = {
+                    Text(
+                        text = "Tek Seferlik Yükleme İzni",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Mizan v${state.release.versionName} indirildi. Uygulama içinden kurabilmek için açılan ekranda \"Bu kaynaktan uygulamalara izin ver\" seçeneğini açıp geri dönmen yeterli; kurulum otomatik devam edecek.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = onOpenPermissionSettings) {
+                        Text("İzin Ayarını Aç")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text("Kapat")
+                    }
+                },
+            )
+        }
+
+        is UpdateUiState.Installing -> {
+            AlertDialog(
+                onDismissRequest = {},
+                title = {
+                    Text(
+                        text = "v${state.release.versionName} Hazırlanıyor...",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                },
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                        Text(
+                            text = "Kurulum penceresi açılıyor, lütfen bekle...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { onInstallNow(state.apkFile) }) {
+                        Text("Tekrar Dene")
+                    }
+                },
             )
         }
 

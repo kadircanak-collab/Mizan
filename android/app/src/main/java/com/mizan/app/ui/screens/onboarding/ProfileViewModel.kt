@@ -287,6 +287,13 @@ class ProfileViewModel(
         }
     }
 
+    fun onAiModelChange(modelId: String) {
+        _uiState.update { it.copy(aiModel = modelId, aiStatusMessage = null) }
+        viewModelScope.launch {
+            repository.updateAiSettings(model = modelId)
+        }
+    }
+
     fun onAiSearchGroundingChange(enabled: Boolean) {
         _uiState.update { it.copy(aiSearchGrounding = enabled, aiStatusMessage = null) }
         viewModelScope.launch {

@@ -87,6 +87,7 @@ import com.mizan.app.ui.components.AiUsageFooter
 import com.mizan.app.ui.components.FoodIconBadge
 import com.mizan.app.ui.components.GeminiKeySetupDialog
 import com.mizan.app.ui.components.GeminiLinks
+import com.mizan.app.ui.components.GeminiModelSelectorRow
 import com.mizan.app.ui.components.MacroPill
 import com.mizan.app.ui.components.MicroNutrientMiniGrid
 import com.mizan.app.ui.theme.LocalMizanColors
@@ -424,17 +425,26 @@ private fun QuickNaturalLanguageTab(
             }
         }
 
-        // Subtle explanation of automatic catalog -> Gemini flow
+        // Subtle explanation of automatic catalog -> Gemini flow + quick Gemini model picker
         item {
-            Text(
-                text = if (state.geminiConfigured) {
-                    "Önce Mizan kataloğu taranır (ücretsiz); katalogda olmayanlar Gemini ile otomatik hesaplanır."
-                } else {
-                    "Önce Mizan kataloğu taranır. Katalogda olmayan yemekler için ücretsiz Gemini bağlayabilirsin."
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (state.geminiConfigured) {
+                        "Önce Mizan kataloğu taranır (ücretsiz); katalogda olmayanlar seçili Gemini modeliyle hesaplanır."
+                    } else {
+                        "Önce Mizan kataloğu taranır. Katalogda olmayan yemekler için ücretsiz Gemini bağlayabilirsin."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.geminiConfigured) {
+                    GeminiModelSelectorRow(
+                        selectedModelId = state.selectedAiModel,
+                        onSelectModel = viewModel::selectAiModel,
+                        label = "Model",
+                    )
+                }
+            }
         }
 
         // Example Quick Chips
