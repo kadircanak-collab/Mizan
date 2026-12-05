@@ -24,6 +24,7 @@ import java.time.LocalDate
 data class CachedAiRecipeRecord(
     val aiNoteTr: String,
     val meals: List<ParsedMealPreview>,
+    val correctedTextTr: String? = null,
 )
 
 class PreferencesManager(context: Context) {

@@ -92,4 +92,29 @@ class GeminiUsageAndSetupTest {
         assertEquals("low", DirectGeminiService.thinkingLevelForModel("gemini-4-neon"))
         assertEquals(null, DirectGeminiService.thinkingLevelForModel("gemini-flash-latest"))
     }
+
+    @Test
+    fun `resolveMeaningfulCorrection detects real dictation fixes and ignores casing`() {
+        assertEquals(
+            "Tereyağlı soslu tavuk",
+            DirectGeminiService.resolveMeaningfulCorrection("derya soslu tavuk", "Tereyağlı soslu tavuk"),
+        )
+        assertEquals(
+            null,
+            DirectGeminiService.resolveMeaningfulCorrection("1 tabak mercimek çorbası", "1 Tabak Mercimek Çorbası"),
+        )
+        assertEquals(null, DirectGeminiService.resolveMeaningfulCorrection("pilav", null))
+    }
+
+    @Test
+    fun `buildUserPrompt includes alternative STT hypotheses when voice input has them`() {
+        val prompt = DirectGeminiService.buildUserPrompt(
+            userText = "derya soslu tavuk",
+            isVoiceInput = true,
+            voiceAlternatives = listOf("derya soslu tavuk", "tereyağlı soslu tavuk", "deryalı soslu tavuk"),
+        )
+        assertTrue(prompt.contains("derya soslu tavuk"))
+        assertTrue(prompt.contains("tereyağlı soslu tavuk"))
+        assertTrue(prompt.contains("corrected_text_tr"))
+    }
 }

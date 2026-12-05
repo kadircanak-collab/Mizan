@@ -203,6 +203,8 @@ class MizanRepository(
         logDate: LocalDate,
         mealType: MealType,
         useAi: Boolean? = null,
+        isVoiceInput: Boolean = false,
+        voiceAlternatives: List<String> = emptyList(),
     ): ParseMealResult = withContext(Dispatchers.IO) {
         if (_useRemoteServer.value) {
             try {
@@ -226,17 +228,36 @@ class MizanRepository(
             _connectionMode.value = ConnectionMode.ONLINE
         }
 
-        // On-device hybrid pipeline (no on/off switch — always the same, predictable order):
-        // 1. Built-in Turkish recipe DB + food catalog (free, instant, offline)
-        // 2. Only the parts the catalog could NOT recognise are sent to Gemini (saves tokens)
-        // 3. Catalog matches + Gemini results are merged into one editable preview
+        // On-device hybrid pipeline:
+        // 1. Try built-in Turkish recipe DB + food catalog first (also checking Android STT N-best alternatives)
+        // 2. If anything is unrecognized, send to Gemini with phonetic Turkish dictation correction
+        // 3. Merge & return clean corrected text + editable meal preview
         val aiConfigured = directGeminiService.isConfigured()
-        val localResult = offlineStore.parseMealText(text)
+        var localResult = offlineStore.parseMealText(text)
+        var localCorrectedFromNBest: String? = null
+
+        // If primary voice transcript didn't match cleanly, check alternative STT hypotheses for a free exact catalog hit
+        if (voiceAlternatives.isNotEmpty() &&
+            (localResult.parsedMeals.isEmpty() || localResult.unrecognizedItems.isNotEmpty())
+        ) {
+            for (alt in voiceAlternatives) {
+                if (alt.equals(text.trim(), ignoreCase = true)) continue
+                val altRes = offlineStore.parseMealText(alt)
+                if (altRes.parsedMeals.isNotEmpty() && altRes.unrecognizedItems.isEmpty()) {
+                    localResult = altRes
+                    localCorrectedFromNBest = DirectGeminiService.resolveMeaningfulCorrection(text, alt)
+                    break
+                }
+            }
+        }
 
         val nothingMatched = localResult.parsedMeals.isEmpty()
         val hasUnknownParts = localResult.unrecognizedItems.isNotEmpty()
         if (useAi == false || !aiConfigured || (!nothingMatched && !hasUnknownParts)) {
-            return@withContext localResult.copy(geminiConfigured = aiConfigured)
+            return@withContext localResult.copy(
+                geminiConfigured = aiConfigured,
+                correctedTextTr = localCorrectedFromNBest,
+            )
         }
 
         // Explicit "Dish: ing1, ing2" recipe: keep the dish together and let Gemini fill in only
@@ -244,10 +265,17 @@ class MizanRepository(
         val explicitRecipe = localResult.parsedMeals.singleOrNull()?.takeIf {
             it.isComposite && (text.contains(':') || text.trim().endsWith(")"))
         }
-        val sendWholeText = nothingMatched
+        // For voice dictation with unrecognized words, send the full utterance so Gemini has
+        // complete sentence context to repair phonetic STT errors (e.g. "derya soslu tavuk" -> "Tereyağlı soslu tavuk").
+        val sendWholeText = nothingMatched || (isVoiceInput && explicitRecipe == null)
         val aiQuery = if (sendWholeText) text.trim() else localResult.unrecognizedItems.joinToString(", ")
 
-        val aiRes = directGeminiService.parseWithGemini(aiQuery, bypassCache = false)
+        val aiRes = directGeminiService.parseWithGemini(
+            userText = aiQuery,
+            bypassCache = false,
+            isVoiceInput = isVoiceInput,
+            voiceAlternatives = if (sendWholeText) voiceAlternatives else emptyList(),
+        )
         if (aiRes == null || aiRes.meals.isEmpty()) {
             return@withContext localResult.copy(
                 geminiConfigured = true,
@@ -266,6 +294,7 @@ class MizanRepository(
                 aiNoteTr = aiRes.aiNoteTr,
                 geminiConfigured = true,
                 aiUsage = aiRes.usage,
+                correctedTextTr = aiRes.correctedTextTr,
             )
         }
 
@@ -311,6 +340,7 @@ class MizanRepository(
             aiNoteTr = "Bilinen malzemeler Mizan kataloğundan, katalogda olmayanlar ($unknownLabel) Gemini ile hesaplandı.",
             geminiConfigured = true,
             aiUsage = aiRes.usage,
+            correctedTextTr = aiRes.correctedTextTr,
         )
     }
 

@@ -78,6 +78,8 @@ data class AddMealUiState(
 
     // Tab 1: Voice & Natural Language (Catalog first, Gemini fallback)
     val nlInput: String = "",
+    val voiceRawText: String? = null,
+    val correctedTextTr: String? = null,
     val geminiConfigured: Boolean = false,
     val selectedAiModel: String = "gemini-3.5-flash-lite",
     val parserSource: String? = null,
@@ -201,14 +203,30 @@ class AddMealViewModel(
     // --- Tab 1: Voice & Natural Language ---
 
     fun onNlInputChange(text: String) {
-        _uiState.update { it.copy(nlInput = text, errorMessage = null, aiErrorTr = null) }
+        _uiState.update {
+            it.copy(
+                nlInput = text,
+                voiceRawText = null,
+                correctedTextTr = null,
+                errorMessage = null,
+                aiErrorTr = null,
+            )
+        }
     }
 
-    fun onVoiceTextRecognized(spokenText: String) {
-        val cleaned = spokenText.trim()
-        if (cleaned.isEmpty()) return
-        _uiState.update { it.copy(nlInput = cleaned, errorMessage = null, aiErrorTr = null) }
-        analyzeNaturalLanguage()
+    fun onVoiceRecognized(candidates: List<String>) {
+        val cleanedList = candidates.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(5)
+        val primary = cleanedList.firstOrNull() ?: return
+        _uiState.update {
+            it.copy(
+                nlInput = primary,
+                voiceRawText = primary,
+                correctedTextTr = null,
+                errorMessage = null,
+                aiErrorTr = null,
+            )
+        }
+        analyzeNaturalLanguage(isVoiceInput = true, voiceAlternatives = cleanedList)
     }
 
     fun onVoiceError(message: String) {
@@ -311,7 +329,10 @@ class AddMealViewModel(
         analyzeNaturalLanguage()
     }
 
-    fun analyzeNaturalLanguage() {
+    fun analyzeNaturalLanguage(
+        isVoiceInput: Boolean = false,
+        voiceAlternatives: List<String> = emptyList(),
+    ) {
         val text = _uiState.value.nlInput.trim()
         if (text.isEmpty()) return
 
@@ -321,6 +342,7 @@ class AddMealViewModel(
                     isParsing = true,
                     errorMessage = null,
                     aiErrorTr = null,
+                    correctedTextTr = null,
                     hasAttemptedParse = true,
                 )
             }
@@ -329,6 +351,8 @@ class AddMealViewModel(
                     text = text,
                     logDate = _uiState.value.logDate,
                     mealType = _uiState.value.mealType,
+                    isVoiceInput = isVoiceInput,
+                    voiceAlternatives = voiceAlternatives,
                 )
             }.onSuccess { result ->
                 val latestUsageStats = runCatching { repository.getAiSettings().usage }
@@ -363,9 +387,13 @@ class AddMealViewModel(
                     )
                 }
                 baseParsedMealsByUid = editableMeals.associateBy { it.uid }
+                val corrected = result.correctedTextTr
                 _uiState.update {
                     it.copy(
                         isParsing = false,
+                        nlInput = corrected ?: it.nlInput,
+                        voiceRawText = if (corrected != null) (it.voiceRawText ?: text) else it.voiceRawText,
+                        correctedTextTr = corrected,
                         parsedMeals = editableMeals,
                         mealMultipliers = editableMeals.associate { m -> m.uid to 1.0 },
                         unrecognizedItems = result.unrecognizedItems,

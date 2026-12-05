@@ -406,6 +406,8 @@ data class ParseMealResult(
     val aiUsage: AiCallUsage? = null,
     /** Human readable reason when Gemini was needed but could not answer (limit, invalid key, network). */
     val aiErrorTr: String? = null,
+    /** Clean Turkish food text after AI / N-best voice dictation correction (when changed). */
+    val correctedTextTr: String? = null,
 )
 
 /** Token usage reported by Gemini API `usageMetadata` for a single request. */

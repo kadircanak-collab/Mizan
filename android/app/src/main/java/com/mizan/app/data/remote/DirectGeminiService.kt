@@ -30,6 +30,7 @@ data class DirectGeminiParseResult(
     val source: String, // "gemini" | "ai_cache"
     val aiNoteTr: String,
     val usage: AiCallUsage? = null, // null for cache hits (no tokens spent)
+    val correctedTextTr: String? = null,
 )
 
 /**
@@ -95,11 +96,19 @@ class DirectGeminiService(
     fun parseWithGemini(
         userText: String,
         bypassCache: Boolean = false,
+        isVoiceInput: Boolean = false,
+        voiceAlternatives: List<String> = emptyList(),
     ): DirectGeminiParseResult? {
         lastFailureTr = null
         val apiKey = prefs?.getAiApiKey() ?: return null
         val configuredModel = prefs.getAiModel()
         val useSearch = prefs.isAiSearchGroundingEnabled()
+
+        val cleanedAlts = voiceAlternatives
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(5)
 
         val normKey = normalizeCacheKey(userText)
         val modelCacheKey = if (normKey.isNotEmpty()) "$configuredModel::$normKey" else ""
@@ -110,6 +119,7 @@ class DirectGeminiService(
                     meals = cached.meals,
                     source = "ai_cache",
                     aiNoteTr = cached.aiNoteTr,
+                    correctedTextTr = resolveMeaningfulCorrection(userText, cached.correctedTextTr),
                 )
             }
         }
@@ -124,7 +134,14 @@ class DirectGeminiService(
 
         for (modelName in candidateModels) {
             usedModel = modelName
-            var outcome = executeGenerateWithRetries(apiKey, modelName, userText, useSearch)
+            var outcome = executeGenerateWithRetries(
+                apiKey = apiKey,
+                modelName = modelName,
+                userText = userText,
+                useSearch = useSearch,
+                isVoiceInput = isVoiceInput,
+                voiceAlternatives = cleanedAlts,
+            )
             lastOutcome = outcome
             if (outcome.code == 200 && outcome.body != null) {
                 responseJson = outcome.body
@@ -132,7 +149,14 @@ class DirectGeminiService(
             }
             // Retry without Google Search grounding if unsupported/rate-limited on free tier
             if (useSearch && outcome.code in setOf(400, 403, 429)) {
-                outcome = executeGenerateWithRetries(apiKey, modelName, userText, useSearch = false)
+                outcome = executeGenerateWithRetries(
+                    apiKey = apiKey,
+                    modelName = modelName,
+                    userText = userText,
+                    useSearch = false,
+                    isVoiceInput = isVoiceInput,
+                    voiceAlternatives = cleanedAlts,
+                )
                 lastOutcome = outcome
                 if (outcome.code == 200 && outcome.body != null) {
                     responseJson = outcome.body
@@ -164,6 +188,13 @@ class DirectGeminiService(
             return null
         }
 
+        val rawCorrected = parsedObj.get("corrected_text_tr")
+            ?.takeIf { !it.isJsonNull }
+            ?.asString
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val meaningfulCorrection = resolveMeaningfulCorrection(userText, rawCorrected)
+
         val usedDisplayName = findModelOption(usedModel).displayName
         val aiNote = parsedObj.get("ai_note_tr")?.takeIf { !it.isJsonNull }?.asString?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -171,7 +202,11 @@ class DirectGeminiService(
 
         if (modelCacheKey.isNotEmpty()) {
             synchronized(memoryCache) {
-                memoryCache[modelCacheKey] = CachedAiRecipeRecord(aiNoteTr = aiNote, meals = meals)
+                memoryCache[modelCacheKey] = CachedAiRecipeRecord(
+                    aiNoteTr = aiNote,
+                    meals = meals,
+                    correctedTextTr = meaningfulCorrection,
+                )
                 prefs.saveAiRecipeCache(memoryCache)
             }
         }
@@ -181,6 +216,7 @@ class DirectGeminiService(
             source = "gemini",
             aiNoteTr = aiNote,
             usage = usage,
+            correctedTextTr = meaningfulCorrection,
         )
     }
 
@@ -312,15 +348,41 @@ class DirectGeminiService(
         modelName: String,
         userText: String,
         useSearch: Boolean,
+        isVoiceInput: Boolean,
+        voiceAlternatives: List<String>,
     ): HttpCallOutcome {
-        var outcome = executeGenerateCall(apiKey, modelName, userText, useSearch, includeThinkingConfig = true)
+        var outcome = executeGenerateCall(
+            apiKey = apiKey,
+            modelName = modelName,
+            userText = userText,
+            useSearch = useSearch,
+            includeThinkingConfig = true,
+            isVoiceInput = isVoiceInput,
+            voiceAlternatives = voiceAlternatives,
+        )
         if (outcome.code == 400 && outcome.errorDetail?.contains("thinking", ignoreCase = true) == true) {
-            outcome = executeGenerateCall(apiKey, modelName, userText, useSearch, includeThinkingConfig = false)
+            outcome = executeGenerateCall(
+                apiKey = apiKey,
+                modelName = modelName,
+                userText = userText,
+                useSearch = useSearch,
+                includeThinkingConfig = false,
+                isVoiceInput = isVoiceInput,
+                voiceAlternatives = voiceAlternatives,
+            )
         }
         // Transient server load spike (HTTP 503/500): wait briefly and retry once automatically
         if (outcome.code == 503 || outcome.code == 500) {
             runCatching { Thread.sleep(1500) }
-            outcome = executeGenerateCall(apiKey, modelName, userText, useSearch, includeThinkingConfig = true)
+            outcome = executeGenerateCall(
+                apiKey = apiKey,
+                modelName = modelName,
+                userText = userText,
+                useSearch = useSearch,
+                includeThinkingConfig = true,
+                isVoiceInput = isVoiceInput,
+                voiceAlternatives = voiceAlternatives,
+            )
         }
         return outcome
     }
@@ -331,6 +393,8 @@ class DirectGeminiService(
         userText: String,
         useSearch: Boolean,
         includeThinkingConfig: Boolean,
+        isVoiceInput: Boolean,
+        voiceAlternatives: List<String>,
     ): HttpCallOutcome {
         val genConfig = mutableMapOf<String, Any>(
             "temperature" to 0.2,
@@ -341,18 +405,13 @@ class DirectGeminiService(
                 genConfig["thinkingConfig"] = mapOf("thinkingLevel" to level)
             }
         }
+        val promptText = buildUserPrompt(userText, isVoiceInput, voiceAlternatives)
         val bodyMap = mutableMapOf<String, Any>(
             "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to SYSTEM_PROMPT))),
             "contents" to listOf(
                 mapOf(
                     "role" to "user",
-                    "parts" to listOf(
-                        mapOf(
-                            "text" to "Kullanıcı öğün girişi: \"$userText\"\n" +
-                                "Bu girişi analiz et ve sadece geçerli JSON formatında kalori, " +
-                                "makro ve 8 mikro besin dökümü döndür."
-                        )
-                    ),
+                    "parts" to listOf(mapOf("text" to promptText)),
                 )
             ),
             "generationConfig" to genConfig,
@@ -664,20 +723,79 @@ class DirectGeminiService(
             return inputTokens / 1_000_000.0 * inPrice + outputTokens / 1_000_000.0 * outPrice
         }
 
-        private const val SYSTEM_PROMPT = """Sen uzman bir Türk diyetisyen ve beslenme veritabanı asistanısın.
-Kullanıcı Türkçe olarak yediği yemeği, tarifi veya öğünü doğal dille anlatacak (örn. "etli kuru fasulyeli yemekten bir tabak yedim", "1 porsiyon beyran çorbası", "yarım tabak hamsili pilav").
+        fun buildUserPrompt(
+            userText: String,
+            isVoiceInput: Boolean,
+            voiceAlternatives: List<String>,
+        ): String = buildString {
+            if (isVoiceInput) {
+                append("Kullanıcı sesli dikte girişi (Android STT): \"$userText\"\n")
+                val extras = voiceAlternatives
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.equals(userText.trim(), ignoreCase = true) }
+                    .distinct()
+                    .take(4)
+                if (extras.isNotEmpty()) {
+                    append("Alternatif sesli tanıma adayları: ")
+                    append(extras.joinToString(" | ") { "\"$it\"" })
+                    append('\n')
+                }
+                append(
+                    "ÖNCE sesli diktede fonetik olarak yanlış yazılmış kelimeleri gerçek Türk yemek ve malzeme adlarına düzelt " +
+                        "(`corrected_text_tr` alanına yaz), ARDINDAN düzeltilmiş yemeğin kalori, makro ve 8 mikro besin dökümünü " +
+                        "sadece geçerli JSON olarak döndür."
+                )
+            } else {
+                append("Kullanıcı öğün girişi: \"$userText\"\n")
+                append(
+                    "Varsa yazım veya sesli dikte hatalarını Türk mutfağına uygun biçimde düzelt (`corrected_text_tr`), " +
+                        "ardından sadece geçerli JSON formatında kalori, makro ve 8 mikro besin dökümü döndür."
+                )
+            }
+        }
+
+        /**
+         * Returns [corrected] only when it fixes an actual word/spelling difference compared to [rawInput]
+         * (ignoring mere case or whitespace changes so unchanged inputs don't trigger a correction banner).
+         */
+        fun resolveMeaningfulCorrection(rawInput: String, corrected: String?): String? {
+            val clean = corrected?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val normRaw = TurkishFormatter.normalizeTurkish(rawInput)
+                .replace(Regex("""[^a-z0-9\s]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            val normCorrected = TurkishFormatter.normalizeTurkish(clean)
+                .replace(Regex("""[^a-z0-9\s]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            return if (normCorrected.isNotEmpty() && normCorrected != normRaw) clean else null
+        }
+
+        private const val SYSTEM_PROMPT = """Sen uzman bir Türk diyetisyen, beslenme veritabanı asistanı ve Türkçe sesli dikte düzelticisisin.
+Kullanıcı Türkçe olarak yediği yemeği, tarifi veya öğünü sesli dikteyle (speech-to-text) ya da yazılı olarak anlatacak.
 
 Görevin:
-1. Kullanıcının yediği yemek(ler)i tanımla ve her biri için gerçekçi, bilimsel (USDA / TürKomp / Türk mutfağı standart porsiyonları) kalori, makro ve 8 mikro besin değerini hesapla.
-2. Ev yemeği, tencere yemeği, restoran yemeği veya birden fazla malzemeden oluşan her yemeği `is_composite: true` yap ve içindeki gerçekçi malzemeleri (`ingredients`) gramaj + birim + makro + 8 mikro besin değerleriyle tek tek dök.
+1. SESLİ DİKTE VE YAZIM SÜZGECİ (ÇOK ÖNEMLİ):
+   - Telefon sesli tanıma servisi yemek adlarını fonetik olarak yanlış yazabilir. ÖNCE cümleyi Türk mutfağı ve beslenme bağlamında mantıklı bir süzgeçten geçir ve gerçek yemek/malzeme adına düzelt.
+   - Örnek sesli dikte hataları:
+     • "derya soslu tavuk" / "terya soslu tavuk" / "derya tavuk" -> "Tereyağlı soslu tavuk"
+     • "derya yumurta" / "teryağı yumurta" -> "Tereyağlı yumurta"
+     • "kuru fasülye" / "kuru fasulya" -> "Kuru fasulye"
+     • "melemen" -> "Menemen", "şeriye" -> "Şehriye", "çacık" -> "Cacık", "yort" -> "Yoğurt"
+     • "merçimek" -> "Mercimek", "bulgor" -> "Bulgur", "karnı yarık" -> "Karnıyarık"
+     • Yemek bağlamıyla alakasız özel isim veya anlamsız kelimeler (örn. "derya", "ali", "kaya", "sarı" vb.) sese en yakın gerçek yemek/malzeme kelimesine (örn. "tereyağlı", "acılı", "kaşarlı", "sarımsaklı") akıllıca dönüştürülmelidir.
+   - Düzeltilmiş, temiz Türkçe cümleyi JSON'daki `corrected_text_tr` alanına yaz (düzeltme gerekmediyse orijinal temiz halini yaz).
+2. Düzeltilmiş yemek(ler) için gerçekçi, bilimsel (USDA / TürKomp / Türk mutfağı standart porsiyonları) kalori, makro ve 8 mikro besin değerini hesapla.
+3. Ev yemeği, tencere yemeği, restoran yemeği veya birden fazla malzemeden oluşan her yemeği `is_composite: true` yap ve içindeki gerçekçi malzemeleri (`ingredients`) gramaj + birim + makro + 8 mikro besin değerleriyle tek tek dök.
    - Örnek porsiyon rehberi: 1 normal tabak tencere yemeği ~250-280g, 1 küçük tabak ~180g, 1 büyük tabak ~330g, 1 kepçe ~120g, 1 kase çorba ~220-250g.
-3. Peynir, zeytin, meyve, çay gibi tek bileşenli besinler için `is_composite: false` ve `ingredients: []` döndür.
-4. `icon_key` SADECE şu 11 değerden biri olmalıdır:
+4. Peynir, zeytin, meyve, çay gibi tek bileşenli besinler için `is_composite: false` ve `ingredients: []` döndür.
+5. `icon_key` SADECE şu 11 değerden biri olmalıdır:
    ic_food_cheese, ic_food_olive, ic_food_egg, ic_food_bread, ic_food_vegetable, ic_food_fruit, ic_food_dairy, ic_food_drink, ic_food_meat, ic_food_oil, ic_food_default.
-5. YANITIN YALNIZCA GEÇERLİ JSON OLMALIDIR (markdown açıklaması veya ekstra metin ekleme).
+6. YANITIN YALNIZCA GEÇERLİ JSON OLMALIDIR (markdown açıklaması veya ekstra metin ekleme).
 
 JSON şeması:
 {
+  "corrected_text_tr": "Etli kuru fasulye (1 tabak)",
   "ai_note_tr": "Kısa Türkçe açıklama (örn: Standart 1 tabak ev yapımı tarife göre tahmin edildi.)",
   "meals": [
     {
