@@ -1,11 +1,5 @@
 package com.mizan.app.ui.screens.addmeal
 
-import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.speech.RecognizerIntent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -15,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,6 +17,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -40,10 +36,11 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -52,14 +49,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -77,6 +72,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mizan.app.domain.calculator.MetabolismCalculator
 import com.mizan.app.domain.model.FoodItem
@@ -120,8 +117,148 @@ fun AddMealBottomSheet(
     onMealSaved: (message: String) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val mizanColors = LocalMizanColors.current
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    fun requestClose() {
+        when {
+            state.showIngredientPicker -> viewModel.closeIngredientPicker()
+            state.hasUnsavedWork -> showDiscardConfirm = true
+            else -> onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = ::requestClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = if (mizanColors.isDark) {
+                MaterialTheme.colorScheme.surfaceContainer
+            } else {
+                MaterialTheme.colorScheme.background
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 1. Full-Screen Header Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (state.editingMealId != null) "Yemeği Düzenle" else "Öğün Ekle",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    IconButton(onClick = ::requestClose) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Kapat",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                // 2. Meal Slot Selector Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MealType.entries.forEach { slot ->
+                        FilterChip(
+                            selected = state.mealType == slot,
+                            onClick = { viewModel.selectMealType(slot) },
+                            label = {
+                                Text(
+                                    text = slot.labelTr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // 3. 3-Tab Segmented Selector (hidden when editing existing composite)
+                if (state.editingMealId == null) {
+                    SegmentedTabRow(
+                        selected = state.selectedTab,
+                        onSelect = viewModel::selectTab,
+                    )
+                }
+
+                // Optional inline error banner
+                if (!state.errorMessage.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Text(
+                            text = state.errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                // 4. Tab Content or Inline Ingredient Picker Overlay
+                if (state.showIngredientPicker) {
+                    InlineIngredientPickerContent(
+                        state = state,
+                        onQueryChange = viewModel::onFoodSearchQueryChange,
+                        onCategorySelect = viewModel::selectCategory,
+                        onPickFood = { food, qty, unit -> viewModel.addFoodAsIngredient(food, qty, unit) },
+                        onCancel = viewModel::closeIngredientPicker,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    when (state.selectedTab) {
+                        AddMealTab.QUICK_NL -> QuickNaturalLanguageTab(
+                            state = state,
+                            viewModel = viewModel,
+                            onMealSaved = onMealSaved,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AddMealTab.MANUAL -> ManualEntryTab(
+                            state = state,
+                            viewModel = viewModel,
+                            onMealSaved = onMealSaved,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AddMealTab.TEMPLATES -> SavedTemplatesTab(
+                            state = state,
+                            viewModel = viewModel,
+                            onMealSaved = onMealSaved,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
 
     if (state.showGeminiSetupDialog) {
         GeminiKeySetupDialog(
@@ -131,126 +268,42 @@ fun AddMealBottomSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = MizanShapeTokens.BottomSheet,
-        containerColor = if (mizanColors.isDark) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.background
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 680.dp)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // 1. Header Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = {
                 Text(
-                    text = if (state.editingMealId != null) "Yemeği Düzenle" else "Öğün Ekle",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = "Kapatmak istiyor musunuz?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Kapat",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            // 2. Meal Slot Selector Chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                MealType.entries.forEach { slot ->
-                    FilterChip(
-                        selected = state.mealType == slot,
-                        onClick = { viewModel.selectMealType(slot) },
-                        label = {
-                            Text(
-                                text = slot.labelTr,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // 3. 3-Tab Segmented Selector (hidden when editing existing composite)
-            if (state.editingMealId == null) {
-                SegmentedTabRow(
-                    selected = state.selectedTab,
-                    onSelect = viewModel::selectTab,
+            },
+            text = {
+                Text(
+                    text = "Yazdıklarınız kaydedilmeden silinecektir.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-
-            // Optional inline error banner
-            if (!state.errorMessage.isNullOrBlank()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                 ) {
-                    Text(
-                        text = state.errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp),
-                    )
+                    Text("Kapat")
                 }
-            }
-
-            // 4. Tab Content or Inline Ingredient Picker Overlay
-            if (state.showIngredientPicker) {
-                InlineIngredientPickerContent(
-                    state = state,
-                    onQueryChange = viewModel::onFoodSearchQueryChange,
-                    onCategorySelect = viewModel::selectCategory,
-                    onPickFood = { food, qty, unit -> viewModel.addFoodAsIngredient(food, qty, unit) },
-                    onCancel = viewModel::closeIngredientPicker,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            } else {
-                when (state.selectedTab) {
-                    AddMealTab.QUICK_NL -> QuickNaturalLanguageTab(
-                        state = state,
-                        viewModel = viewModel,
-                        onMealSaved = onMealSaved,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    AddMealTab.MANUAL -> ManualEntryTab(
-                        state = state,
-                        viewModel = viewModel,
-                        onMealSaved = onMealSaved,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    AddMealTab.TEMPLATES -> SavedTemplatesTab(
-                        state = state,
-                        viewModel = viewModel,
-                        onMealSaved = onMealSaved,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text("Yazmaya Devam Et")
                 }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-        }
+            },
+        )
     }
 }
 
@@ -296,7 +349,7 @@ private fun SegmentedTabRow(
 }
 
 // =========================================================================
-// TAB 1: SESLİ YAZ (Voice & Natural Language Input — Catalog first, Gemini fallback)
+// TAB 1: HIZLI YAZ (Natural Language / Keyboard-Mic Dictation — Catalog first, Gemini fallback)
 // =========================================================================
 
 @Composable
@@ -311,36 +364,10 @@ private fun QuickNaturalLanguageTab(
     val uriHandler = LocalUriHandler.current
     val totalParsedKcal = state.parsedMeals.sumOf { it.totalNutrition.calories }
 
-    val voiceLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
-            if (matches.isNotEmpty()) {
-                viewModel.onVoiceRecognized(matches)
-            }
-        }
-    }
-
-    fun startVoiceInput() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "tr-TR")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ne yediğini veya tarifini söyle...")
-        }
-        try {
-            voiceLauncher.launch(intent)
-        } catch (_: ActivityNotFoundException) {
-            viewModel.onVoiceError("Bu cihazda sesli tanıma servisi bulunamadı. Yemeği yazarak da ekleyebilirsin.")
-        }
-    }
-
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 12.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
     ) {
         item {
             OutlinedTextField(
@@ -348,7 +375,7 @@ private fun QuickNaturalLanguageTab(
                 onValueChange = viewModel::onNlInputChange,
                 placeholder = {
                     Text(
-                        text = "Söyle veya yaz: \"1 tabak etli kuru fasulye\" ya da \"Sucuklu yumurta: 2 yumurta, 50g sucuk, 1 yk yağ\"",
+                        text = "Ne yedin? Elinle yaz ya da klavye mikrofonuyla söyle — yazım ve dikte hatalarını yapay zeka otomatik düzeltir.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 },
@@ -363,64 +390,39 @@ private fun QuickNaturalLanguageTab(
                         }
                     }
                 },
-                minLines = 3,
-                maxLines = 5,
+                minLines = 4,
+                maxLines = 8,
                 shape = MizanShapeTokens.Input,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        // Primary Action Row: Voice Input + Analyze (no Gemini on/off toggle)
+        // Primary Analyze Button (user uses their own keyboard or keyboard mic freely)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Button(
+                onClick = { viewModel.analyzeNaturalLanguage() },
+                enabled = state.nlInput.isNotBlank() && !state.isParsing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = MizanShapeTokens.Button,
             ) {
-                FilledTonalButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        startVoiceInput()
-                    },
-                    enabled = !state.isParsing,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = MizanShapeTokens.Button,
-                ) {
+                if (state.isParsing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Analiz ediliyor...", style = MaterialTheme.typography.labelLarge)
+                } else {
                     Icon(
-                        imageVector = Icons.Rounded.Mic,
+                        imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sesli Söyle", style = MaterialTheme.typography.labelLarge)
-                }
-
-                Button(
-                    onClick = { viewModel.analyzeNaturalLanguage() },
-                    enabled = state.nlInput.isNotBlank() && !state.isParsing,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = MizanShapeTokens.Button,
-                ) {
-                    if (state.isParsing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Hesaplanıyor...", style = MaterialTheme.typography.labelLarge)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Analiz Et", style = MaterialTheme.typography.labelLarge)
-                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Analiz Et", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -490,7 +492,7 @@ private fun QuickNaturalLanguageTab(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Sesli dikte düzeltildi",
+                                text = "Yazım / dikte düzeltildi",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )

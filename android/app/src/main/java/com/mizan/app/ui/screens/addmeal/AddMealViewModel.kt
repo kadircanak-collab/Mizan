@@ -26,7 +26,7 @@ import java.time.LocalTime
 import kotlin.math.round
 
 enum class AddMealTab(val labelTr: String) {
-    QUICK_NL("Sesli Yaz"),
+    QUICK_NL("Hızlı Yaz"),
     MANUAL("Manuel Ekle"),
     TEMPLATES("Tariflerim"),
 }
@@ -123,7 +123,14 @@ data class AddMealUiState(
     // General submission
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
-)
+) {
+    val hasUnsavedWork: Boolean
+        get() = nlInput.isNotBlank() ||
+            parsedMeals.isNotEmpty() ||
+            compositeDishName.isNotBlank() ||
+            compositeIngredients.isNotEmpty() ||
+            selectedSimpleFood != null
+}
 
 class AddMealViewModel(
     private val repository: MizanRepository,
@@ -391,7 +398,7 @@ class AddMealViewModel(
                 _uiState.update {
                     it.copy(
                         isParsing = false,
-                        nlInput = corrected ?: it.nlInput,
+                        nlInput = if (corrected != null && result.parserSource != "hybrid") corrected else it.nlInput,
                         voiceRawText = if (corrected != null) (it.voiceRawText ?: text) else it.voiceRawText,
                         correctedTextTr = corrected,
                         parsedMeals = editableMeals,

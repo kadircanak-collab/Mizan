@@ -746,10 +746,10 @@ class DirectGeminiService(
                         "sadece geçerli JSON olarak döndür."
                 )
             } else {
-                append("Kullanıcı öğün girişi: \"$userText\"\n")
+                append("Kullanıcı öğün girişi (elle veya klavye mikrofonuyla dikte edilmiş olabilir): \"$userText\"\n")
                 append(
-                    "Varsa yazım veya sesli dikte hatalarını Türk mutfağına uygun biçimde düzelt (`corrected_text_tr`), " +
-                        "ardından sadece geçerli JSON formatında kalori, makro ve 8 mikro besin dökümü döndür."
+                    "ÖNCE sesli dikteden kaynaklı fonetik hataları veya yazım yanlışlarını gerçek Türk mutfağı yemek/malzeme adlarına düzelt " +
+                        "(`corrected_text_tr`), ARDINDAN düzeltilmiş yemeğin kalori, makro ve 8 mikro besin dökümünü sadece geçerli JSON olarak döndür."
                 )
             }
         }
