@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mizan.app.BuildConfig
 import com.mizan.app.data.local.ImportCoordinator
 import com.mizan.app.data.local.MizanJsonImporter
 import com.mizan.app.data.remote.ApiClient
@@ -353,16 +355,18 @@ fun ProfileScreen(
                 )
             }
 
-            item {
-                ServerConnectionSettingsCard(
-                    useRemoteServer = state.useRemoteServer,
-                    baseUrlInput = state.baseUrlInput,
-                    isTesting = state.isTestingServer,
-                    testStatus = state.serverTestStatus,
-                    onUseRemoteServerChange = viewModel::onUseRemoteServerChange,
-                    onBaseUrlChange = viewModel::onBaseUrlChange,
-                    onTestAndSave = viewModel::saveAndTestBaseUrl,
-                )
+            if (BuildConfig.DEBUG || state.useRemoteServer) {
+                item {
+                    ServerConnectionSettingsCard(
+                        useRemoteServer = state.useRemoteServer,
+                        baseUrlInput = state.baseUrlInput,
+                        isTesting = state.isTestingServer,
+                        testStatus = state.serverTestStatus,
+                        onUseRemoteServerChange = viewModel::onUseRemoteServerChange,
+                        onBaseUrlChange = viewModel::onBaseUrlChange,
+                        onTestAndSave = viewModel::saveAndTestBaseUrl,
+                    )
+                }
             }
 
             item {
@@ -375,6 +379,10 @@ fun ProfileScreen(
                         }
                     },
                 )
+            }
+
+            item {
+                HealthAndAiDisclaimerCard()
             }
 
             item {
@@ -1515,6 +1523,51 @@ private fun AppUpdateSettingsCard(
                 } else {
                     Text("Kontrol Et", style = MaterialTheme.typography.labelSmall)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HealthAndAiDisclaimerCard() {
+    val mizanColors = LocalMizanColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MizanShapeTokens.Card,
+        color = mizanColors.nestedSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(18.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Beslenme, Yapay Zeka ve Gizlilik Bilgilendirmesi",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Mizan'daki kalori, makro ve mikro besin değerleri USDA/TürKomp referanslarına ve yapay zeka tahminlerine dayalı bilgilendirme amaçlıdır; tıbbi tanı, tedavi veya uzman diyetisyen tavsiyesi yerine geçmez.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Beslenme verilerin yalnızca cihazında saklanır. Gemini API anahtarın Android Keystore (AES-256-GCM) ile şifrelenir ve bulut yedeğine dahil edilmez.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

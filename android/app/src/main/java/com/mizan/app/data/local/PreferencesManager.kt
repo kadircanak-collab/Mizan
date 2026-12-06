@@ -32,6 +32,8 @@ class PreferencesManager(context: Context) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val securePrefs: SharedPreferences =
+        appContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
 
     private data class StoredProfile(
@@ -88,17 +90,44 @@ class PreferencesManager(context: Context) {
         prefs.edit().putString(KEY_BASE_URL, ApiClient.normalizeBaseUrl(url)).apply()
     }
 
-    // --- Direct On-Device Gemini AI Settings ---
+    // --- Direct On-Device Gemini AI Settings (AES-256-GCM Android Keystore encrypted) ---
 
     fun getAiApiKey(): String? {
-        if (!prefs.contains(KEY_AI_API_KEY)) {
-            return DEFAULT_PRECONFIGURED_GEMINI_KEY.takeIf { it.isNotBlank() }
+        // 1. Read encrypted key from backup-excluded secure prefs
+        val storedSecure = securePrefs.getString(KEY_AI_API_KEY_ENC, null)
+        if (storedSecure != null) {
+            if (storedSecure.isEmpty()) return null
+            val decrypted = SecureKeyStore.decrypt(storedSecure)?.trim()
+            if (!decrypted.isNullOrEmpty()) return decrypted
+            // Fallback if stored unencrypted on a device whose Keystore was unavailable
+            if (!storedSecure.startsWith("enc_v1:")) return storedSecure.trim().takeIf { it.isNotEmpty() }
+            return null
         }
-        return prefs.getString(KEY_AI_API_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+        // 2. Auto-migrate legacy plaintext key from mizan_prefs into encrypted storage
+        if (prefs.contains(KEY_AI_API_KEY)) {
+            val legacy = prefs.getString(KEY_AI_API_KEY, null)?.trim().orEmpty()
+            saveAiApiKey(legacy)
+            prefs.edit().remove(KEY_AI_API_KEY).apply()
+            return legacy.takeIf { it.isNotEmpty() }
+        }
+
+        // 3. Only debug builds may carry a local dev fallback key; release builds are always empty
+        return DEFAULT_PRECONFIGURED_GEMINI_KEY.takeIf { it.isNotBlank() }
     }
 
     fun saveAiApiKey(apiKey: String?) {
-        prefs.edit().putString(KEY_AI_API_KEY, apiKey?.trim().orEmpty()).apply()
+        val cleaned = apiKey?.trim().orEmpty()
+        // Always scrub any legacy plaintext entry
+        if (prefs.contains(KEY_AI_API_KEY)) {
+            prefs.edit().remove(KEY_AI_API_KEY).apply()
+        }
+        val toStore = if (cleaned.isEmpty()) {
+            ""
+        } else {
+            SecureKeyStore.encrypt(cleaned) ?: cleaned
+        }
+        securePrefs.edit().putString(KEY_AI_API_KEY_ENC, toStore).apply()
     }
 
     fun getAiModel(): String =
@@ -358,10 +387,12 @@ class PreferencesManager(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "mizan_prefs"
+        private const val SECURE_PREFS_NAME = "mizan_secure_prefs"
         private const val KEY_USE_REMOTE_SERVER = "use_remote_server_v1"
         private const val KEY_BASE_URL = "api_base_url"
         private const val KEY_PROFILE = "cached_profile_v1"
         private const val KEY_AI_API_KEY = "gemini_api_key_v1"
+        private const val KEY_AI_API_KEY_ENC = "gemini_api_key_enc_v2"
         private const val KEY_AI_MODEL = "gemini_model_v1"
         private const val KEY_AI_SEARCH_GROUNDING = "gemini_search_grounding_v1"
         private const val KEY_AI_USAGE = "gemini_usage_v1"

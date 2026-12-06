@@ -1,5 +1,6 @@
 package com.mizan.app.data.remote
 
+import com.mizan.app.BuildConfig
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -32,7 +33,11 @@ class ApiClient(initialBaseUrl: String = DEFAULT_EMULATOR_BASE_URL) {
 
     private fun buildService(url: String): MizanApiService {
         val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
+            level = if (BuildConfig.DEBUG) {
+                HttpLoggingInterceptor.Level.BASIC
+            } else {
+                HttpLoggingInterceptor.Level.NONE
+            }
         }
         val okHttp = OkHttpClient.Builder()
             .connectTimeout(4, TimeUnit.SECONDS)

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Never back up encrypted/device-bound API credentials to cloud -->
+        <exclude domain="sharedpref" path="mizan_secure_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Keystore keys do not transfer across devices; exclude secure prefs -->
+        <exclude domain="sharedpref" path="mizan_secure_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

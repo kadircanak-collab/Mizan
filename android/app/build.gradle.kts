@@ -29,10 +29,9 @@ android {
         applicationId = "com.mizan.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.10.0"
+        versionCode = 13
+        versionName = "1.11.0"
 
-        buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiKey\"")
         buildConfigField("String", "GITHUB_REPO", "\"kadircanak-collab/Mizan\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -53,8 +52,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiKey\"")
+        }
         release {
-            isMinifyEnabled = false
+            // Never bake a personal API key into distributable release builds
+            buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"\"")
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
