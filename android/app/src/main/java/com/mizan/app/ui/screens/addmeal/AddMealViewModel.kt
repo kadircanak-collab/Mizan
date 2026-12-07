@@ -61,6 +61,7 @@ data class EditableParsedMeal(
     val gramsPerUnit: Double,
     val nutritionPer100g: NutritionTotals,
     val ingredients: List<EditableIngredientItem>,
+    val mealType: MealType = MealType.LUNCH,
 ) {
     val totalNutrition: NutritionTotals
         get() = if (isComposite) {
@@ -73,6 +74,8 @@ data class EditableParsedMeal(
 data class AddMealUiState(
     val logDate: LocalDate = LocalDate.now(),
     val mealType: MealType = MealType.defaultForHour(LocalTime.now().hour),
+    /** When true in Hızlı Yaz, Mizan distributes a full day's meals across Kahvaltı/Öğle/Akşam/Ara Öğün. */
+    val autoDistributeMeals: Boolean = false,
     val selectedTab: AddMealTab = AddMealTab.QUICK_NL,
     val editingMealId: Int? = null,
 
@@ -81,7 +84,7 @@ data class AddMealUiState(
     val voiceRawText: String? = null,
     val correctedTextTr: String? = null,
     val geminiConfigured: Boolean = false,
-    val selectedAiModel: String = "gemini-3.5-flash-lite",
+    val selectedAiModel: String = "gemini-3.5-flash",
     val parserSource: String? = null,
     val aiNoteTr: String? = null,
     val aiUsage: AiCallUsage? = null,
@@ -196,11 +199,47 @@ class AddMealViewModel(
     }
 
     fun selectMealType(type: MealType) {
-        _uiState.update { it.copy(mealType = type) }
+        _uiState.update { state ->
+            // When switching to a specific slot while previously in single-slot mode (all items on old slot),
+            // keep unedited parsed items aligned with the newly selected slot.
+            val prevSlot = state.mealType
+            val shouldMoveParsed = !state.autoDistributeMeals &&
+                state.parsedMeals.isNotEmpty() &&
+                state.parsedMeals.all { it.mealType == prevSlot }
+            state.copy(
+                mealType = type,
+                autoDistributeMeals = false,
+                parsedMeals = if (shouldMoveParsed) {
+                    state.parsedMeals.map { it.copy(mealType = type) }
+                } else {
+                    state.parsedMeals
+                },
+            )
+        }
+    }
+
+    fun selectAutoDistributeMeals() {
+        _uiState.update { it.copy(autoDistributeMeals = true) }
+    }
+
+    fun updateParsedMealType(mealUid: Int, mealType: MealType) {
+        _uiState.update { state ->
+            state.copy(
+                parsedMeals = state.parsedMeals.map { meal ->
+                    if (meal.uid == mealUid) meal.copy(mealType = mealType) else meal
+                }
+            )
+        }
     }
 
     fun selectTab(tab: AddMealTab) {
-        _uiState.update { it.copy(selectedTab = tab, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                selectedTab = tab,
+                autoDistributeMeals = if (tab == AddMealTab.QUICK_NL) it.autoDistributeMeals else false,
+                errorMessage = null,
+            )
+        }
         if (tab == AddMealTab.TEMPLATES) loadTemplates()
         if (tab == AddMealTab.MANUAL && _uiState.value.foodResults.isEmpty()) {
             loadFoods(_uiState.value.foodSearchQuery, _uiState.value.selectedCategory)
@@ -360,10 +399,12 @@ class AddMealViewModel(
                     mealType = _uiState.value.mealType,
                     isVoiceInput = isVoiceInput,
                     voiceAlternatives = voiceAlternatives,
+                    autoDistributeMeals = _uiState.value.autoDistributeMeals,
                 )
             }.onSuccess { result ->
                 val latestUsageStats = runCatching { repository.getAiSettings().usage }
                     .getOrDefault(_uiState.value.aiUsageStats)
+                val fallbackSlot = _uiState.value.mealType
                 val editableMeals = result.parsedMeals.map { meal ->
                     val mealGramsPerUnit = if (meal.quantity > 0.0) meal.grams / meal.quantity else 100.0
                     val mealPer100 = if (meal.grams > 0.0) meal.nutrition.scaledBy(100.0 / meal.grams) else NutritionTotals.ZERO
@@ -391,6 +432,7 @@ class AddMealViewModel(
                                 nutritionPer100g = ingPer100,
                             )
                         },
+                        mealType = meal.mealType ?: fallbackSlot,
                     )
                 }
                 baseParsedMealsByUid = editableMeals.associateBy { it.uid }
@@ -516,6 +558,7 @@ class AddMealViewModel(
             _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
             runCatching {
                 for (meal in state.parsedMeals) {
+                    val targetSlot = meal.mealType
                     if (meal.isComposite) {
                         val submissions = meal.ingredients.map { ing ->
                             IngredientSubmission(
@@ -530,7 +573,7 @@ class AddMealViewModel(
                         }
                         val created = repository.createCompositeMeal(
                             logDate = state.logDate,
-                            mealType = state.mealType,
+                            mealType = targetSlot,
                             name = meal.name.ifBlank { "Bileşik Yemek" },
                             ingredients = submissions,
                             iconKey = meal.iconKey,
@@ -543,7 +586,7 @@ class AddMealViewModel(
                     } else {
                         repository.createSimpleMeal(
                             logDate = state.logDate,
-                            mealType = state.mealType,
+                            mealType = targetSlot,
                             foodItemId = meal.foodItemId,
                             quantity = meal.quantity,
                             unit = meal.unit,
@@ -556,10 +599,14 @@ class AddMealViewModel(
                 }
             }.onSuccess {
                 _uiState.update { it.copy(isSubmitting = false) }
-                val summaryMsg = if (state.parsedMeals.size == 1) {
-                    "${state.parsedMeals.first().name}, ${state.mealType.labelTr} öğününe eklendi"
-                } else {
-                    "${state.parsedMeals.size} besin ${state.mealType.labelTr} öğününe eklendi"
+                val distinctSlots = state.parsedMeals.map { it.mealType }.distinct()
+                val summaryMsg = when {
+                    distinctSlots.size >= 2 ->
+                        "${state.parsedMeals.size} besin ${distinctSlots.size} öğüne dağıtıldı (${distinctSlots.joinToString(", ") { it.labelTr }})"
+                    state.parsedMeals.size == 1 ->
+                        "${state.parsedMeals.first().name}, ${distinctSlots.first().labelTr} öğününe eklendi"
+                    else ->
+                        "${state.parsedMeals.size} besin ${distinctSlots.first().labelTr} öğününe eklendi"
                 }
                 onSuccess(summaryMsg)
             }.onFailure {

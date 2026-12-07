@@ -391,6 +391,7 @@ data class ParsedMealPreview(
     val confidence: Double,
     val nutrition: NutritionTotals,
     val ingredients: List<ParsedIngredientPreview>,
+    val mealType: MealType? = null,
 )
 
 data class ParseMealResult(
@@ -441,7 +442,7 @@ data class GeminiModelOption(
 data class AiSettings(
     val configured: Boolean = false,
     val maskedApiKey: String? = null,
-    val model: String = "gemini-3.5-flash-lite",
+    val model: String = "gemini-3.5-flash",
     val enableSearchGrounding: Boolean = false,
     val cachedRecipesCount: Int = 0,
     val usage: AiUsageStats = AiUsageStats(),

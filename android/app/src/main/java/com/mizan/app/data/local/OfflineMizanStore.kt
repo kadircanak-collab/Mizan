@@ -671,139 +671,230 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
         "Yedek geri yüklendi: ${restoredMeals.size} öğün ve ${restoredTemplates.size} tarif aktarıldı!"
     }
 
+    data class LocalParseWithSlots(
+        val result: ParseMealResult,
+        val unrecognizedWithSlots: List<Pair<String, MealType?>>,
+        val hasExplicitSlotCues: Boolean,
+    )
+
     /**
      * On-device Turkish natural language meal + recipe parser.
-     * Handles explicit composites ("Sucuklu yumurta: ..."), Turkish cooked dishes
-     * ("etli kuru fasulyeli yemekten bir tabak yedim"), and single foods.
+     * Handles explicit composites ("Sucuklu yumurta: ..."), full-day multi-slot descriptions
+     * ("Sabah 2 yumurta, öğlen kuru fasulye, akşam çorba, ara öğün elma"), Turkish cooked
+     * dishes ("etli kuru fasulyeli yemekten bir tabak yedim"), and single foods.
      */
     @Synchronized
-    fun parseMealText(text: String): ParseMealResult {
+    fun parseMealText(text: String): ParseMealResult = parseMealTextDetailed(text).result
+
+    @Synchronized
+    fun parseMealTextDetailed(text: String): LocalParseWithSlots {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) {
-            return ParseMealResult(cleaned, "offline_deterministic", emptyList(), emptyList(), false, emptyList())
-        }
-
-        // Strip leading meal-time preambles like "Öğle yemeği: ..." so they are never treated as a single composite dish name
-        val withoutMealHeader = cleaned.replace(
-            Regex(
-                """^(?:(?:bugün|bugun|dün|dun)\s+)?(?:sabah|öğle|ogle|öğlen|oglen|akşam|aksam|gece|kahvaltı|kahvalti|ara\s+öğün|ara\s+ogun)(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin|da|de|ta|te)?\s*[:\-]\s*""",
-                RegexOption.IGNORE_CASE,
-            ),
-            "",
-        ).trim().ifEmpty { cleaned }
-
-        // Detect explicit composite pattern: "Dish Name: ing1, ing2" or "Dish Name (ing1, ing2)"
-        val colonIdx = withoutMealHeader.indexOf(':')
-        val parenRegex = Regex("""^(.+?)\s*\((.+)\)$""")
-        val parenMatch = parenRegex.find(withoutMealHeader)
-
-        val dishName: String?
-        val body: String
-        when {
-            colonIdx in 2..60 -> {
-                dishName = withoutMealHeader.substring(0, colonIdx).trim()
-                body = withoutMealHeader.substring(colonIdx + 1).trim()
-            }
-            parenMatch != null -> {
-                dishName = parenMatch.groupValues[1].trim()
-                body = parenMatch.groupValues[2].trim()
-            }
-            else -> {
-                dishName = null
-                body = withoutMealHeader
-            }
-        }
-
-        val segments = splitMealSegments(body)
-
-        if (dishName != null) {
-            val matchedIngredients = mutableListOf<ParsedIngredientPreview>()
-            val unrecognized = mutableListOf<String>()
-            for (seg in segments) {
-                val parsed = parseSingleFoodSegment(seg)
-                if (parsed != null) matchedIngredients.add(parsed) else unrecognized.add(seg)
-            }
-            val parsedMeals = if (matchedIngredients.isEmpty()) {
-                emptyList()
-            } else {
-                val totalNutrition = MetabolismCalculator.sumNutrition(matchedIngredients.map { it.nutrition })
-                val totalGrams = round(matchedIngredients.sumOf { it.grams } * 10.0) / 10.0
-                val icon = matchedIngredients.firstOrNull { it.iconKey != "ic_food_oil" }?.iconKey
-                    ?: "ic_food_default"
-                listOf(
-                    ParsedMealPreview(
-                        name = titleCaseTr(dishName),
-                        isComposite = true,
-                        iconKey = icon,
-                        foodItemId = null,
-                        quantity = 1.0,
-                        unit = "porsiyon",
-                        grams = totalGrams,
-                        confidence = 0.95,
-                        nutrition = totalNutrition,
-                        ingredients = matchedIngredients,
-                    )
-                )
-            }
-            return ParseMealResult(
-                rawText = cleaned,
-                parserSource = "offline_deterministic",
-                parsedMeals = parsedMeals,
-                unrecognizedItems = unrecognized,
-                saved = false,
-                savedMealIds = emptyList(),
+            return LocalParseWithSlots(
+                result = ParseMealResult(cleaned, "offline_deterministic", emptyList(), emptyList(), false, emptyList()),
+                unrecognizedWithSlots = emptyList(),
+                hasExplicitSlotCues = false,
             )
         }
 
-        // General natural-language segments: check Built-in Turkish Recipes first, then single foods
+        // Check if input contains explicit meal-slot sections/cues (e.g. "Sabah ..., öğlen ..., akşam ..."
+        // or multi-line "Kahvaltı: ...\nÖğle: ..."). If so, NEVER collapse it into a single composite dish!
+        val sections = splitIntoMealSlotSections(cleaned)
+        val hasExplicitSlotCues = sections.any { it.mealType != null }
+
+        // Detect explicit composite pattern ONLY when there are no meal-slot headers:
+        // "Dish Name: ing1, ing2" or "Dish Name (ing1, ing2)"
+        if (!hasExplicitSlotCues) {
+            val colonIdx = cleaned.indexOf(':')
+            val parenRegex = Regex("""^(.+?)\s*\((.+)\)$""")
+            val parenMatch = parenRegex.find(cleaned)
+
+            val dishName: String?
+            val body: String
+            when {
+                colonIdx in 2..60 -> {
+                    dishName = cleaned.substring(0, colonIdx).trim()
+                    body = cleaned.substring(colonIdx + 1).trim()
+                }
+                parenMatch != null -> {
+                    dishName = parenMatch.groupValues[1].trim()
+                    body = parenMatch.groupValues[2].trim()
+                }
+                else -> {
+                    dishName = null
+                    body = cleaned
+                }
+            }
+
+            if (dishName != null) {
+                val segments = splitMealSegments(body)
+                val matchedIngredients = mutableListOf<ParsedIngredientPreview>()
+                val unrecognized = mutableListOf<String>()
+                for (seg in segments) {
+                    val parsed = parseSingleFoodSegment(seg)
+                    if (parsed != null) matchedIngredients.add(parsed) else unrecognized.add(seg)
+                }
+                val parsedMeals = if (matchedIngredients.isEmpty()) {
+                    emptyList()
+                } else {
+                    val totalNutrition = MetabolismCalculator.sumNutrition(matchedIngredients.map { it.nutrition })
+                    val totalGrams = round(matchedIngredients.sumOf { it.grams } * 10.0) / 10.0
+                    val icon = matchedIngredients.firstOrNull { it.iconKey != "ic_food_oil" }?.iconKey
+                        ?: "ic_food_default"
+                    listOf(
+                        ParsedMealPreview(
+                            name = titleCaseTr(dishName),
+                            isComposite = true,
+                            iconKey = icon,
+                            foodItemId = null,
+                            quantity = 1.0,
+                            unit = "porsiyon",
+                            grams = totalGrams,
+                            confidence = 0.95,
+                            nutrition = totalNutrition,
+                            ingredients = matchedIngredients,
+                        )
+                    )
+                }
+                return LocalParseWithSlots(
+                    result = ParseMealResult(
+                        rawText = cleaned,
+                        parserSource = "offline_deterministic",
+                        parsedMeals = parsedMeals,
+                        unrecognizedItems = unrecognized,
+                        saved = false,
+                        savedMealIds = emptyList(),
+                    ),
+                    unrecognizedWithSlots = unrecognized.map { it to null },
+                    hasExplicitSlotCues = false,
+                )
+            }
+        }
+
+        // General natural-language segments across all meal-slot sections:
+        // check Built-in Turkish Recipes first, then single foods.
         val parsedMeals = mutableListOf<ParsedMealPreview>()
-        val unrecognized = mutableListOf<String>()
+        val unrecognizedWithSlots = mutableListOf<Pair<String, MealType?>>()
         var usedRecipeDb = false
 
-        for (seg in segments) {
-            val recipeMeal = parseRecipeSegment(seg)
-            if (recipeMeal != null) {
-                parsedMeals.add(recipeMeal)
-                usedRecipeDb = true
-                continue
-            }
-            val simpleIng = parseSingleFoodSegment(seg)
-            if (simpleIng != null) {
-                parsedMeals.add(
-                    ParsedMealPreview(
-                        name = simpleIng.name,
-                        isComposite = false,
-                        iconKey = simpleIng.iconKey,
-                        foodItemId = simpleIng.foodItemId,
-                        quantity = simpleIng.quantity,
-                        unit = simpleIng.unit,
-                        grams = simpleIng.grams,
-                        confidence = simpleIng.confidence,
-                        nutrition = simpleIng.nutrition,
-                        ingredients = emptyList(),
+        for (section in sections) {
+            val segments = splitMealSegments(section.body)
+            for (seg in segments) {
+                val recipeMeal = parseRecipeSegment(seg)
+                if (recipeMeal != null) {
+                    parsedMeals.add(recipeMeal.copy(mealType = section.mealType))
+                    usedRecipeDb = true
+                    continue
+                }
+                val simpleIng = parseSingleFoodSegment(seg)
+                if (simpleIng != null) {
+                    parsedMeals.add(
+                        ParsedMealPreview(
+                            name = simpleIng.name,
+                            isComposite = false,
+                            iconKey = simpleIng.iconKey,
+                            foodItemId = simpleIng.foodItemId,
+                            quantity = simpleIng.quantity,
+                            unit = simpleIng.unit,
+                            grams = simpleIng.grams,
+                            confidence = simpleIng.confidence,
+                            nutrition = simpleIng.nutrition,
+                            ingredients = emptyList(),
+                            mealType = section.mealType,
+                        )
                     )
-                )
-            } else {
-                unrecognized.add(seg)
+                } else {
+                    unrecognizedWithSlots.add(seg to section.mealType)
+                }
             }
         }
 
+        val distinctSlots = parsedMeals.mapNotNull { it.mealType }.distinct()
         val source = if (usedRecipeDb) "recipe_db" else "offline_deterministic"
-        val note = if (usedRecipeDb) {
-            "Türk mutfağı tarif veritabanından standart 1 tabak/porsiyon malzemelerine göre hesaplandı. Onaylamadan önce miktarları düzenleyebilirsin."
-        } else {
-            null
+        val note = when {
+            distinctSlots.size >= 2 ->
+                "Yediklerin ${distinctSlots.size} farklı öğüne otomatik dağıtıldı (${distinctSlots.joinToString(", ") { it.labelTr }}). Kaydetmeden önce öğünleri düzenleyebilirsin."
+            usedRecipeDb ->
+                "Türk mutfağı tarif veritabanından standart 1 tabak/porsiyon malzemelerine göre hesaplandı. Onaylamadan önce miktarları düzenleyebilirsin."
+            else -> null
         }
 
-        return ParseMealResult(
-            rawText = cleaned,
-            parserSource = source,
-            parsedMeals = parsedMeals,
-            unrecognizedItems = unrecognized,
-            saved = false,
-            savedMealIds = emptyList(),
-            aiNoteTr = note,
+        return LocalParseWithSlots(
+            result = ParseMealResult(
+                rawText = cleaned,
+                parserSource = source,
+                parsedMeals = parsedMeals,
+                unrecognizedItems = unrecognizedWithSlots.map { it.first },
+                saved = false,
+                savedMealIds = emptyList(),
+                aiNoteTr = note,
+            ),
+            unrecognizedWithSlots = unrecognizedWithSlots,
+            hasExplicitSlotCues = hasExplicitSlotCues,
         )
+    }
+
+    /** Offline fallback heuristic for "Tüm Gün" mode when neither explicit time words nor Gemini are available. */
+    fun inferMealTypeOffline(meal: ParsedMealPreview): MealType {
+        val norm = TurkishFormatter.normalizeTurkish(meal.name)
+        return when {
+            norm.contains("yumurta") || norm.contains("menemen") || norm.contains("omlet") ||
+                norm.contains("sucuk") || norm.contains("peynir") || norm.contains("zeytin") ||
+                norm.contains("simit") || norm.contains("yulaf") || norm.contains("bal") ||
+                norm.contains("tost") || norm.contains("borek") -> MealType.BREAKFAST
+            norm.contains("elma") || norm.contains("muz") || norm.contains("portakal") ||
+                norm.contains("mandalina") || norm.contains("badem") || norm.contains("ceviz") ||
+                norm.contains("kahve") || norm.contains("cay") || norm.contains("baklava") ||
+                norm.contains("sutlac") || norm.contains("sut") -> MealType.SNACK
+            norm.contains("corba") || norm.contains("salata") || norm.contains("cacik") -> MealType.DINNER
+            else -> MealType.LUNCH
+        }
+    }
+
+    private data class MealSlotSection(
+        val mealType: MealType?,
+        val body: String,
+    )
+
+    private fun splitIntoMealSlotSections(rawText: String): List<MealSlotSection> {
+        // First break on explicit clause separators (newlines, periods, semicolons, commas not inside decimals)
+        // AND inline Turkish meal-time cues (e.g. "Sabah 2 yumurta öğlen kuru fasulye akşam çorba")
+        val rawClauses = rawText
+            .split(Regex("""[\n;]+|(?<!\d)\.(?=\s|$)|\.(?!\d)(?=\s|$)"""))
+            .flatMap { it.split(Regex("""(?<!\d),|,(?!\d)""")) }
+            .flatMap { it.split(INLINE_MEAL_SLOT_SPLIT_REGEX) }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val sections = mutableListOf<MealSlotSection>()
+        var currentSlot: MealType? = null
+
+        for (clause in rawClauses) {
+            val (detectedSlot, remaining) = extractLeadingMealSlot(clause)
+            if (detectedSlot != null) {
+                currentSlot = detectedSlot
+            }
+            val cleanedClause = remaining.trim()
+            if (cleanedClause.isNotEmpty()) {
+                sections.add(MealSlotSection(mealType = currentSlot, body = cleanedClause))
+            }
+        }
+        return if (sections.isEmpty()) listOf(MealSlotSection(null, rawText)) else sections
+    }
+
+    private fun extractLeadingMealSlot(clause: String): Pair<MealType?, String> {
+        val m = LEADING_MEAL_SLOT_REGEX.find(clause.trim()) ?: return null to clause
+        val cue = TurkishFormatter.normalizeTurkish(m.groupValues[1])
+        val slot = when {
+            cue.startsWith("sabah") || cue.startsWith("kahvalti") -> MealType.BREAKFAST
+            cue.startsWith("ogle") -> MealType.LUNCH
+            cue.startsWith("aksam") -> MealType.DINNER
+            cue.startsWith("ara") || cue.startsWith("atistirmalik") ||
+                cue.startsWith("ikindi") || cue.startsWith("gece") || cue.startsWith("kusluk") -> MealType.SNACK
+            else -> null
+        }
+        val remainder = clause.trim().substring(m.range.last + 1).trim()
+        return slot to remainder
     }
 
     private data class ExtractedQtyUnit(
@@ -1173,6 +1264,16 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
             "cig", "ev", "koy", "kasap", "sulu", "etli", "peynirli", "soslu",
             "tereyagli", "sebzeli", "kiymali", "orta", "buyuk", "kucuk",
             "yemek", "yemegi", "corba", "corbasi", "salata", "salatasi", "dana",
+        )
+
+        private val LEADING_MEAL_SLOT_REGEX = Regex(
+            """^(?:(?:bugün|bugun|dün|dun)\s+)?(sabah(?:leyin)?(?:\s+kahvaltı(?:da|sında|sinda)?|\s+kahvalti(?:da)?)?|kahvaltı(?:da|ya|lık|lik|\s+için|\s+icin)?|kahvalti(?:da|ya|lik|\s+icin)?|öğle(?:n)?(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin)?|ogle(?:n)?(?:\s+yemegi|\s+yemeginde|\s+icin)?|akşam(?:leyin)?(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin)?|aksam(?:leyin)?(?:\s+yemegi|\s+yemeginde|\s+icin)?|ara\s+öğün(?:de|lerde|\s+için)?|ara\s+ogun(?:de|lerde|\s+icin)?|aralarda|arada|atıştırmalık(?:ta)?|atistirmalik(?:ta)?|ikindi(?:de)?|kuşluk(?:ta)?|kusluk(?:ta)?|gece(?:leyin)?)(?:\s*[:\-]\s*|\s+|$)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val INLINE_MEAL_SLOT_SPLIT_REGEX = Regex(
+            """(?<=\S)\s+(?=(?:(?:bugün|bugun|dün|dun)\s+)?(?:sabah(?:leyin)?(?:\s+kahvaltı(?:da|sında|sinda)?|\s+kahvalti(?:da)?)?|kahvaltı(?:da|ya|lık|lik|\s+için|\s+icin)?|kahvalti(?:da|ya|lik|\s+icin)?|öğle(?:n)?(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin)?|ogle(?:n)?(?:\s+yemegi|\s+yemeginde|\s+icin)?|akşam(?:leyin)?(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin)?|aksam(?:leyin)?(?:\s+yemegi|\s+yemeginde|\s+icin)?|ara\s+öğün(?:de|lerde|\s+için)?|ara\s+ogun(?:de|lerde|\s+icin)?|aralarda|atıştırmalık(?:ta)?|atistirmalik(?:ta)?|ikindi(?:de)?|kuşluk(?:ta)?|kusluk(?:ta)?|gece(?:leyin)?)(?:\s*[:\-]\s*|\s+)(?=\S))""",
+            RegexOption.IGNORE_CASE,
         )
 
         private val REPEATED_QTY_BOUNDARY_REGEX = Regex(

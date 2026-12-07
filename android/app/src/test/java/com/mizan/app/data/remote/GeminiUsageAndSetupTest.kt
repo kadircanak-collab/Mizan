@@ -65,9 +65,14 @@ class GeminiUsageAndSetupTest {
     @Test
     fun `AVAILABLE_MODELS includes free and paid models with accurate lookup and pricing`() {
         val models = DirectGeminiService.AVAILABLE_MODELS
+        assertTrue(models.any { it.id == "gemini-3.5-flash" && it.isFreeTier })
         assertTrue(models.any { it.id == "gemini-3.5-flash-lite" && it.isFreeTier })
         assertTrue(models.any { it.id == "gemini-3.8-flash" && it.isFreeTier })
         assertTrue(models.any { it.id == "gemini-4-neon" && !it.isFreeTier })
+        assertEquals("gemini-3.5-flash", DirectGeminiService.FALLBACK_MODELS.first())
+
+        val flash35 = DirectGeminiService.findModelOption("gemini-3.5-flash")
+        assertEquals("Ücretsiz", flash35.tierLabelTr)
 
         val flash38 = DirectGeminiService.findModelOption("gemini-3.8-flash")
         assertEquals("Ücretsiz", flash38.tierLabelTr)
@@ -85,6 +90,7 @@ class GeminiUsageAndSetupTest {
 
     @Test
     fun `thinkingLevelForModel selects fast thinking levels for Gemini 3 and 4 models`() {
+        assertEquals("minimal", DirectGeminiService.thinkingLevelForModel("gemini-3.5-flash"))
         assertEquals("minimal", DirectGeminiService.thinkingLevelForModel("gemini-3.5-flash-lite"))
         assertEquals("minimal", DirectGeminiService.thinkingLevelForModel("gemini-3.6-flash"))
         assertEquals("low", DirectGeminiService.thinkingLevelForModel("gemini-3.8-flash"))
@@ -116,5 +122,14 @@ class GeminiUsageAndSetupTest {
         assertTrue(prompt.contains("derya soslu tavuk"))
         assertTrue(prompt.contains("tereyağlı soslu tavuk"))
         assertTrue(prompt.contains("corrected_text_tr"))
+
+        val fullDayPrompt = DirectGeminiService.buildUserPrompt(
+            userText = "2 yumurta, kuru fasulye, mercimek çorbası, 1 elma",
+            isVoiceInput = false,
+            voiceAlternatives = emptyList(),
+            autoDistributeMeals = true,
+        )
+        assertTrue(fullDayPrompt.contains("TÜM GÜN MODU"))
+        assertTrue(fullDayPrompt.contains("meal_type"))
     }
 }

@@ -91,10 +91,10 @@ import com.mizan.app.ui.theme.LocalMizanColors
 import com.mizan.app.ui.theme.MizanShapeTokens
 
 private val EXAMPLE_PROMPTS = listOf(
+    "Sabah 2 yumurta ve beyaz peynir, öğlen 1 tabak kuru fasulye ve pilav, akşam mercimek çorbası, ara öğün 1 elma",
     "Etli kuru fasulyeli yemekten bir tabak yedim",
     "Sucuklu yumurta: 2 yumurta, 50g sucuk, 1 yk zeytinyağı",
     "Yarım tabak karnıyarık ve 1 kase cacık yedim",
-    "40g beyaz peynir ve 6 adet siyah zeytin",
 )
 
 private val FOOD_CATEGORIES = listOf(
@@ -177,24 +177,65 @@ fun AddMealBottomSheet(
                     }
                 }
 
-                // 2. Meal Slot Selector Chips
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    MealType.entries.forEach { slot ->
-                        FilterChip(
-                            selected = state.mealType == slot,
-                            onClick = { viewModel.selectMealType(slot) },
-                            label = {
-                                Text(
-                                    text = slot.labelTr,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                // 2. Meal Slot Selector Chips ("Tüm Gün" auto-distribute option in Quick NL tab)
+                if (state.selectedTab == AddMealTab.QUICK_NL && state.editingMealId == null) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = state.autoDistributeMeals,
+                                onClick = viewModel::selectAutoDistributeMeals,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "Tüm Gün",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                    )
+                                },
+                            )
+                        }
+                        items(MealType.entries) { slot ->
+                            FilterChip(
+                                selected = !state.autoDistributeMeals && state.mealType == slot,
+                                onClick = { viewModel.selectMealType(slot) },
+                                label = {
+                                    Text(
+                                        text = slot.labelTr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MealType.entries.forEach { slot ->
+                            FilterChip(
+                                selected = state.mealType == slot,
+                                onClick = { viewModel.selectMealType(slot) },
+                                label = {
+                                    Text(
+                                        text = slot.labelTr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
 
@@ -375,7 +416,11 @@ private fun QuickNaturalLanguageTab(
                 onValueChange = viewModel::onNlInputChange,
                 placeholder = {
                     Text(
-                        text = "Ne yedin? Elinle yaz ya da klavye mikrofonuyla söyle — yazım ve dikte hatalarını yapay zeka otomatik düzeltir.",
+                        text = if (state.autoDistributeMeals) {
+                            "Tüm gün yediklerini tek seferde yaz: \"Sabah 2 yumurta ve peynir, öğlen kuru fasulye ve pilav, akşam çorba, ara öğün 1 elma\" — Mizan öğünlere otomatik dağıtır."
+                        } else {
+                            "Ne yedin? Elinle yaz ya da klavye mikrofonuyla söyle — öğün zamanı belirtirsen (sabah/öğlen/akşam/ara öğün) otomatik dağıtılır."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                 },
@@ -674,6 +719,7 @@ private fun QuickNaturalLanguageTab(
                     meal = meal,
                     selectedMultiplier = state.mealMultipliers[meal.uid] ?: 1.0,
                     saveAsTemplate = state.saveParsedAsTemplate,
+                    onMealTypeChange = { slot -> viewModel.updateParsedMealType(meal.uid, slot) },
                     onNameChange = { viewModel.updateParsedMealName(meal.uid, it) },
                     onSelectMultiplier = { mult -> viewModel.applyParsedPortionMultiplier(meal.uid, mult) },
                     onQuantityDelta = { ingUid, delta -> viewModel.updateParsedIngredientQuantity(meal.uid, ingUid, delta) },
@@ -684,6 +730,7 @@ private fun QuickNaturalLanguageTab(
             } else {
                 ParsedSimplePreviewCard(
                     meal = meal,
+                    onMealTypeChange = { slot -> viewModel.updateParsedMealType(meal.uid, slot) },
                     onQuantityDelta = { delta -> viewModel.updateParsedSimpleQuantity(meal.uid, delta) },
                     onRemove = { viewModel.removeParsedMeal(meal.uid) },
                 )
@@ -691,6 +738,12 @@ private fun QuickNaturalLanguageTab(
         }
 
         if (state.parsedMeals.isNotEmpty()) {
+            val distinctSlots = state.parsedMeals.map { it.mealType }.distinct()
+            val ctaLabel = if (distinctSlots.size >= 2) {
+                "${distinctSlots.size} Öğüne Dağıt ve Kaydet (+${TurkishFormatter.formatKcal(totalParsedKcal)} kcal)"
+            } else {
+                "${distinctSlots.first().labelTr} Öğününe Ekle (+${TurkishFormatter.formatKcal(totalParsedKcal)} kcal)"
+            }
             item {
                 Button(
                     onClick = {
@@ -712,7 +765,7 @@ private fun QuickNaturalLanguageTab(
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                     Text(
-                        text = "Günlüğe Ekle (+${TurkishFormatter.formatKcal(totalParsedKcal)} kcal)",
+                        text = ctaLabel,
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -733,10 +786,54 @@ private fun QuickNaturalLanguageTab(
 }
 
 @Composable
+private fun MealSlotInlineSelector(
+    selected: MealType,
+    onSelect: (MealType) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MealType.entries.forEach { slot ->
+            val isSelected = slot == selected
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MizanShapeTokens.Chip)
+                    .clickable { onSelect(slot) },
+                shape = MizanShapeTokens.Chip,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+            ) {
+                Text(
+                    text = slot.labelTr,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ParsedCompositePreviewCard(
     meal: EditableParsedMeal,
     selectedMultiplier: Double,
     saveAsTemplate: Boolean,
+    onMealTypeChange: (MealType) -> Unit,
     onNameChange: (String) -> Unit,
     onSelectMultiplier: (Double) -> Unit,
     onQuantityDelta: (Int, Double) -> Unit,
@@ -759,6 +856,11 @@ private fun ParsedCompositePreviewCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            MealSlotInlineSelector(
+                selected = meal.mealType,
+                onSelect = onMealTypeChange,
+            )
+
             OutlinedTextField(
                 value = meal.name,
                 onValueChange = onNameChange,
@@ -886,6 +988,7 @@ private fun ParsedCompositePreviewCard(
 @Composable
 private fun ParsedSimplePreviewCard(
     meal: EditableParsedMeal,
+    onMealTypeChange: (MealType) -> Unit,
     onQuantityDelta: (Double) -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -898,45 +1001,54 @@ private fun ParsedSimplePreviewCard(
         color = mizanColors.cardSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FoodIconBadge(iconKey = meal.iconKey, size = 38.dp, cornerRadius = 10.dp)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = meal.name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${TurkishFormatter.formatKcal(totals.calories)} kcal • P ${TurkishFormatter.formatMacroGrams(totals.proteinG)} · K ${TurkishFormatter.formatMacroGrams(totals.carbsG)} · Y ${TurkishFormatter.formatMacroGrams(totals.fatG)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onQuantityDelta(-1.0) }) {
-                    Icon(Icons.Rounded.Remove, contentDescription = "Azalt", modifier = Modifier.size(18.dp))
-                }
-                Text(
-                    text = TurkishFormatter.formatQuantityUnit(meal.quantity, meal.unit),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                IconButton(onClick = { onQuantityDelta(1.0) }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Artır", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onRemove) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Kaldır",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
+            MealSlotInlineSelector(
+                selected = meal.mealType,
+                onSelect = onMealTypeChange,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FoodIconBadge(iconKey = meal.iconKey, size = 38.dp, cornerRadius = 10.dp)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = meal.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = "${TurkishFormatter.formatKcal(totals.calories)} kcal • P ${TurkishFormatter.formatMacroGrams(totals.proteinG)} · K ${TurkishFormatter.formatMacroGrams(totals.carbsG)} · Y ${TurkishFormatter.formatMacroGrams(totals.fatG)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onQuantityDelta(-1.0) }) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Azalt", modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        text = TurkishFormatter.formatQuantityUnit(meal.quantity, meal.unit),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    IconButton(onClick = { onQuantityDelta(1.0) }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Artır", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onRemove) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Kaldır",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

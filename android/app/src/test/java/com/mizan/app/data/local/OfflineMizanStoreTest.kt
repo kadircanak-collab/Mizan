@@ -243,6 +243,43 @@ class OfflineMizanStoreTest {
     }
 
     @Test
+    fun `full-day natural Turkish input distributes meals across breakfast lunch dinner and snack`() {
+        // 1. Full-day sentence with commas
+        val fullDay = store.parseMealTextDetailed(
+            "Sabah 2 yumurta ve 40g beyaz peynir, öğlen 1 tabak kuru fasulye ve 1 tabak pilav, akşam 1 kase mercimek çorbası, ara öğünde 1 elma"
+        )
+        assertTrue(fullDay.hasExplicitSlotCues)
+        assertTrue(fullDay.result.unrecognizedItems.isEmpty())
+        assertEquals(6, fullDay.result.parsedMeals.size)
+        assertEquals(MealType.BREAKFAST, fullDay.result.parsedMeals[0].mealType)
+        assertEquals(MealType.BREAKFAST, fullDay.result.parsedMeals[1].mealType)
+        assertEquals(MealType.LUNCH, fullDay.result.parsedMeals[2].mealType)
+        assertEquals(MealType.LUNCH, fullDay.result.parsedMeals[3].mealType)
+        assertEquals(MealType.DINNER, fullDay.result.parsedMeals[4].mealType)
+        assertEquals(MealType.SNACK, fullDay.result.parsedMeals[5].mealType)
+
+        // 2. Zero-comma voice-dictated full day with unknown pizza under lunch
+        val voiceDay = store.parseMealTextDetailed(
+            "Sabah 2 yumurta 40g beyaz peynir öğlen 1 tabak kuru fasulye 1 dilim pizza akşam 1 kase mercimek çorbası ara öğünde 1 elma"
+        )
+        assertEquals(5, voiceDay.result.parsedMeals.size)
+        assertEquals(1, voiceDay.unrecognizedWithSlots.size)
+        assertEquals("1 dilim pizza", voiceDay.unrecognizedWithSlots[0].first)
+        assertEquals(MealType.LUNCH, voiceDay.unrecognizedWithSlots[0].second)
+
+        // 3. Multi-line diary with colons must NOT collapse into one composite dish
+        val diary = store.parseMealTextDetailed(
+            "Kahvaltı: 2 yumurta, 40g beyaz peynir\nÖğle: 1 tabak kuru fasulye, 1 dilim pizza\nAkşam: 1 kase mercimek çorbası\nAra öğün: 1 elma"
+        )
+        assertEquals(5, diary.result.parsedMeals.size)
+        assertEquals(MealType.BREAKFAST, diary.result.parsedMeals[0].mealType)
+        assertEquals(MealType.LUNCH, diary.result.parsedMeals[2].mealType)
+        assertEquals(MealType.DINNER, diary.result.parsedMeals[3].mealType)
+        assertEquals(MealType.SNACK, diary.result.parsedMeals[4].mealType)
+        assertEquals(listOf("1 dilim pizza" to MealType.LUNCH), diary.unrecognizedWithSlots)
+    }
+
+    @Test
     fun `custom AI composite meal saves ingredients without foodItemId`() {
         val aiNutrition = com.mizan.app.domain.model.NutritionTotals(
             calories = 487.0,

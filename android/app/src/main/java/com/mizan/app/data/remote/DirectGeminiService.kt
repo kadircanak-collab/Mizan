@@ -11,6 +11,7 @@ import com.mizan.app.domain.model.AiCallUsage
 import com.mizan.app.domain.model.AiSettings
 import com.mizan.app.domain.model.AiTestResult
 import com.mizan.app.domain.model.GeminiModelOption
+import com.mizan.app.domain.model.MealType
 import com.mizan.app.domain.model.NutritionTotals
 import com.mizan.app.domain.model.ParsedIngredientPreview
 import com.mizan.app.domain.model.ParsedMealPreview
@@ -51,8 +52,8 @@ class DirectGeminiService(
     private val gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -98,6 +99,7 @@ class DirectGeminiService(
         bypassCache: Boolean = false,
         isVoiceInput: Boolean = false,
         voiceAlternatives: List<String> = emptyList(),
+        autoDistributeMeals: Boolean = false,
     ): DirectGeminiParseResult? {
         lastFailureTr = null
         val apiKey = prefs?.getAiApiKey() ?: return null
@@ -111,7 +113,8 @@ class DirectGeminiService(
             .take(5)
 
         val normKey = normalizeCacheKey(userText)
-        val modelCacheKey = if (normKey.isNotEmpty()) "$configuredModel::$normKey" else ""
+        val modeTag = if (autoDistributeMeals) "day" else "slot"
+        val modelCacheKey = if (normKey.isNotEmpty()) "$configuredModel::$modeTag::$normKey" else ""
         if (!bypassCache && modelCacheKey.isNotEmpty()) {
             val cached = synchronized(memoryCache) { memoryCache[modelCacheKey] }
             if (cached != null && cached.meals.isNotEmpty()) {
@@ -125,8 +128,9 @@ class DirectGeminiService(
         }
 
         val selectedOption = findModelOption(configuredModel)
-        // Only fall back to other models if the chosen model ID returns 404 (deprecated/unavailable).
-        // Never overwrite the user's saved model preference silently.
+        // Try the user's chosen model first. If a free-tier model is deprecated (404),
+        // temporarily overloaded (503/500), timed out, or hits per-model RPM/RPD limit (429),
+        // automatically fail over to healthy free models without changing the user's saved setting.
         val candidateModels = (listOf(configuredModel) + FALLBACK_MODELS).distinct()
         var responseJson: String? = null
         var usedModel = configuredModel
@@ -141,6 +145,7 @@ class DirectGeminiService(
                 useSearch = useSearch,
                 isVoiceInput = isVoiceInput,
                 voiceAlternatives = cleanedAlts,
+                autoDistributeMeals = autoDistributeMeals,
             )
             lastOutcome = outcome
             if (outcome.code == 200 && outcome.body != null) {
@@ -156,6 +161,7 @@ class DirectGeminiService(
                     useSearch = false,
                     isVoiceInput = isVoiceInput,
                     voiceAlternatives = cleanedAlts,
+                    autoDistributeMeals = autoDistributeMeals,
                 )
                 lastOutcome = outcome
                 if (outcome.code == 200 && outcome.body != null) {
@@ -163,8 +169,7 @@ class DirectGeminiService(
                     break
                 }
             }
-            // Stop immediately on non-404 errors so the user gets an accurate reason for their chosen model
-            if (outcome.code != 404) {
+            if (!shouldFallbackToNextModel(outcome, findModelOption(modelName))) {
                 lastFailureTr = failureMessageFor(outcome, selectedOption)
                 return null
             }
@@ -196,9 +201,14 @@ class DirectGeminiService(
         val meaningfulCorrection = resolveMeaningfulCorrection(userText, rawCorrected)
 
         val usedDisplayName = findModelOption(usedModel).displayName
-        val aiNote = parsedObj.get("ai_note_tr")?.takeIf { !it.isJsonNull }?.asString?.trim()
+        val baseAiNote = parsedObj.get("ai_note_tr")?.takeIf { !it.isJsonNull }?.asString?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: "$usedDisplayName tarafından standart porsiyon ve malzemelere göre tahmin edildi. Onaylamadan önce düzenleyebilirsin."
+        val aiNote = if (!usedModel.equals(configuredModel, ignoreCase = true)) {
+            "${selectedOption.displayName} şu an yoğun olduğu için otomatik olarak $usedDisplayName kullanıldı. $baseAiNote"
+        } else {
+            baseAiNote
+        }
 
         if (modelCacheKey.isNotEmpty()) {
             synchronized(memoryCache) {
@@ -218,6 +228,19 @@ class DirectGeminiService(
             usage = usage,
             correctedTextTr = meaningfulCorrection,
         )
+    }
+
+    private fun shouldFallbackToNextModel(outcome: HttpCallOutcome, model: GeminiModelOption): Boolean {
+        if (outcome.code == 404) return true
+        // Never hide invalid API key, auth failure, no-internet, or paid-tier billing errors
+        if (outcome.code in setOf(401, 403, -1)) return false
+        val detail = outcome.errorDetail.orEmpty()
+        val isPaidLimitZero = !model.isFreeTier ||
+            detail.contains("limit: 0", ignoreCase = true) ||
+            detail.contains("billing", ignoreCase = true)
+        if (outcome.code == 429 && isPaidLimitZero) return false
+        // For free-tier models, automatically fail over on overload (503/500), timeout (-2), or per-model rate limit (429)
+        return model.isFreeTier && (outcome.code in setOf(503, 500, 429) || outcome.isTimeout)
     }
 
     private fun failureMessageFor(outcome: HttpCallOutcome, model: GeminiModelOption): String {
@@ -284,17 +307,23 @@ class DirectGeminiService(
             lastOutcome = outcome
             if (outcome.code == 200) {
                 val displayName = findModelOption(modelName).displayName
+                val msg = if (!modelName.equals(configuredModel, ignoreCase = true)) {
+                    "Gemini bağlantısı başarılı! (${selectedOption.displayName} şu an yoğun; otomatik olarak $displayName yedeği kullanılacak)"
+                } else {
+                    "Gemini bağlantısı başarılı! ($displayName)"
+                }
                 return AiTestResult(
                     ok = true,
                     model = modelName,
-                    messageTr = "Gemini bağlantısı başarılı! ($displayName)",
+                    messageTr = msg,
                 )
             }
-            if (outcome.code != 404) {
+            val currentOption = findModelOption(modelName)
+            if (!shouldFallbackToNextModel(outcome, currentOption)) {
                 return AiTestResult(
                     ok = false,
                     model = modelName,
-                    messageTr = failureMessageFor(outcome, findModelOption(modelName)),
+                    messageTr = failureMessageFor(outcome, currentOption),
                 )
             }
         }
@@ -350,6 +379,7 @@ class DirectGeminiService(
         useSearch: Boolean,
         isVoiceInput: Boolean,
         voiceAlternatives: List<String>,
+        autoDistributeMeals: Boolean,
     ): HttpCallOutcome {
         var outcome = executeGenerateCall(
             apiKey = apiKey,
@@ -359,6 +389,7 @@ class DirectGeminiService(
             includeThinkingConfig = true,
             isVoiceInput = isVoiceInput,
             voiceAlternatives = voiceAlternatives,
+            autoDistributeMeals = autoDistributeMeals,
         )
         if (outcome.code == 400 && outcome.errorDetail?.contains("thinking", ignoreCase = true) == true) {
             outcome = executeGenerateCall(
@@ -369,11 +400,12 @@ class DirectGeminiService(
                 includeThinkingConfig = false,
                 isVoiceInput = isVoiceInput,
                 voiceAlternatives = voiceAlternatives,
+                autoDistributeMeals = autoDistributeMeals,
             )
         }
         // Transient server load spike (HTTP 503/500): wait briefly and retry once automatically
         if (outcome.code == 503 || outcome.code == 500) {
-            runCatching { Thread.sleep(1500) }
+            runCatching { Thread.sleep(1000) }
             outcome = executeGenerateCall(
                 apiKey = apiKey,
                 modelName = modelName,
@@ -382,6 +414,7 @@ class DirectGeminiService(
                 includeThinkingConfig = true,
                 isVoiceInput = isVoiceInput,
                 voiceAlternatives = voiceAlternatives,
+                autoDistributeMeals = autoDistributeMeals,
             )
         }
         return outcome
@@ -395,6 +428,7 @@ class DirectGeminiService(
         includeThinkingConfig: Boolean,
         isVoiceInput: Boolean,
         voiceAlternatives: List<String>,
+        autoDistributeMeals: Boolean,
     ): HttpCallOutcome {
         val genConfig = mutableMapOf<String, Any>(
             "temperature" to 0.2,
@@ -405,7 +439,7 @@ class DirectGeminiService(
                 genConfig["thinkingConfig"] = mapOf("thinkingLevel" to level)
             }
         }
-        val promptText = buildUserPrompt(userText, isVoiceInput, voiceAlternatives)
+        val promptText = buildUserPrompt(userText, isVoiceInput, voiceAlternatives, autoDistributeMeals)
         val bodyMap = mutableMapOf<String, Any>(
             "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to SYSTEM_PROMPT))),
             "contents" to listOf(
@@ -554,6 +588,8 @@ class DirectGeminiService(
                 parseNutrition(obj.get("nutrition"))
             }
 
+            val mealType = parseMealTypeHint(obj.optString("meal_type"))
+
             result.add(
                 ParsedMealPreview(
                     name = name,
@@ -566,10 +602,23 @@ class DirectGeminiService(
                     confidence = 0.85,
                     nutrition = nutrition,
                     ingredients = ingredients,
+                    mealType = mealType,
                 )
             )
         }
         return result
+    }
+
+    private fun parseMealTypeHint(raw: String): MealType? {
+        val norm = TurkishFormatter.normalizeTurkish(raw).trim()
+        if (norm.isEmpty()) return null
+        return when (norm) {
+            "breakfast", "kahvalti", "sabah" -> MealType.BREAKFAST
+            "lunch", "ogle", "oglen" -> MealType.LUNCH
+            "dinner", "aksam" -> MealType.DINNER
+            "snack", "ara", "ara ogun", "ara_ogun", "atistirmalik", "gece" -> MealType.SNACK
+            else -> null
+        }
     }
 
     private fun parseNutrition(el: JsonElement?): NutritionTotals {
@@ -630,25 +679,32 @@ class DirectGeminiService(
     companion object {
         val AVAILABLE_MODELS: List<GeminiModelOption> = listOf(
             GeminiModelOption(
+                id = "gemini-3.5-flash",
+                displayName = "Gemini 3.5 Flash",
+                isFreeTier = true,
+                tierLabelTr = "Ücretsiz",
+                descriptionTr = "Önerilen • ~1 sn hızında en kararlı ve güçlü ücretsiz model",
+            ),
+            GeminiModelOption(
                 id = "gemini-3.5-flash-lite",
                 displayName = "Gemini 3.5 Flash-Lite",
                 isFreeTier = true,
                 tierLabelTr = "Ücretsiz",
-                descriptionTr = "En hızlı ve ekonomik • temel yemekler için ideal",
+                descriptionTr = "Hafif ve ekonomik • hızlı günlük kayıtlar için ideal",
             ),
             GeminiModelOption(
                 id = "gemini-3.6-flash",
                 displayName = "Gemini 3.6 Flash",
                 isFreeTier = true,
                 tierLabelTr = "Ücretsiz",
-                descriptionTr = "Dengeli hız ve daha iyi tarif ayrıştırma",
+                descriptionTr = "Dengeli tarif ayrıştırma • yoğunlukta otomatik yedekli",
             ),
             GeminiModelOption(
                 id = "gemini-3.8-flash",
                 displayName = "Gemini 3.8 Flash",
                 isFreeTier = true,
                 tierLabelTr = "Ücretsiz",
-                descriptionTr = "Karmaşık Türk yemeklerinde en güçlü ücretsiz model",
+                descriptionTr = "En gelişmiş ücretsiz model • yoğunlukta otomatik yedekli",
             ),
             GeminiModelOption(
                 id = "gemini-4-hydrogen",
@@ -678,23 +734,23 @@ class DirectGeminiService(
 
         /**
          * Selects a fast thinking level for structured JSON nutrition extraction so models
-         * with medium/high default thinking (e.g. 3.6 Flash, 3.8 Flash, 4 Hydrogen) answer
-         * in ~1–5s instead of burning thinking tokens and timing out.
+         * with medium/high default thinking answer in ~1–3s instead of burning thinking tokens.
+         * Note: 3.7/3.8 Flash do not support "minimal" (only "low"/"medium"/"high").
          */
         fun thinkingLevelForModel(modelId: String): String? {
             val m = modelId.lowercase()
             return when {
-                m.contains("3.5-flash-lite") || m.contains("3.6-flash") || m.contains("3.1-flash-lite") -> "minimal"
+                m.contains("3.5-flash") || m.contains("3.6-flash") || m.contains("3.1-flash-lite") -> "minimal"
                 m.contains("3.8-flash") || m.contains("3.7-flash") || m.startsWith("gemini-4") || m.startsWith("gemini-3") -> "low"
                 else -> null
             }
         }
 
         val FALLBACK_MODELS = listOf(
+            "gemini-3.5-flash",
             "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
             "gemini-3.6-flash",
-            "gemini-3.8-flash",
-            "gemini-flash-latest",
         )
 
         private val ALLOWED_ICON_KEYS = setOf(
@@ -727,6 +783,7 @@ class DirectGeminiService(
             userText: String,
             isVoiceInput: Boolean,
             voiceAlternatives: List<String>,
+            autoDistributeMeals: Boolean = false,
         ): String = buildString {
             if (isVoiceInput) {
                 append("Kullanıcı sesli dikte girişi (Android STT): \"$userText\"\n")
@@ -750,6 +807,13 @@ class DirectGeminiService(
                 append(
                     "ÖNCE sesli dikteden kaynaklı fonetik hataları veya yazım yanlışlarını gerçek Türk mutfağı yemek/malzeme adlarına düzelt " +
                         "(`corrected_text_tr`), ARDINDAN düzeltilmiş yemeğin kalori, makro ve 8 mikro besin dökümünü sadece geçerli JSON olarak döndür."
+                )
+            }
+            if (autoDistributeMeals) {
+                append(
+                    "\nTÜM GÜN MODU AKTİF: Kullanıcı gün boyunca yediklerini tek seferde yazdı. " +
+                        "Her bir yemek/besin için `meal_type` alanını mutlaka \"breakfast\", \"lunch\", \"dinner\" veya \"snack\" olarak doldur " +
+                        "(metindeki sabah/kahvaltı, öğle/öğlen, akşam, ara öğün/gece ipuçlarına veya Türk beslenme alışkanlıklarına göre uygun öğüne dağıt)."
                 )
             }
         }
@@ -789,9 +853,10 @@ Görevin:
 3. Ev yemeği, tencere yemeği, restoran yemeği veya birden fazla malzemeden oluşan her yemeği `is_composite: true` yap ve içindeki gerçekçi malzemeleri (`ingredients`) gramaj + birim + makro + 8 mikro besin değerleriyle tek tek dök.
    - Örnek porsiyon rehberi: 1 normal tabak tencere yemeği ~250-280g, 1 küçük tabak ~180g, 1 büyük tabak ~330g, 1 kepçe ~120g, 1 kase çorba ~220-250g.
 4. Peynir, zeytin, meyve, çay gibi tek bileşenli besinler için `is_composite: false` ve `ingredients: []` döndür.
-5. `icon_key` SADECE şu 11 değerden biri olmalıdır:
+5. `meal_type` alanı: Kullanıcı öğün zamanı belirttiyse (sabah/kahvaltı -> "breakfast", öğle/öğlen -> "lunch", akşam -> "dinner", ara öğün/gece/atıştırmalık -> "snack") veya tüm gün yediklerini tek seferde yazdıysa, HER yemek nesnesine mutlaka uygun `meal_type` değerini ekle.
+6. `icon_key` SADECE şu 11 değerden biri olmalıdır:
    ic_food_cheese, ic_food_olive, ic_food_egg, ic_food_bread, ic_food_vegetable, ic_food_fruit, ic_food_dairy, ic_food_drink, ic_food_meat, ic_food_oil, ic_food_default.
-6. YANITIN YALNIZCA GEÇERLİ JSON OLMALIDIR (markdown açıklaması veya ekstra metin ekleme).
+7. YANITIN YALNIZCA GEÇERLİ JSON OLMALIDIR (markdown açıklaması veya ekstra metin ekleme).
 
 JSON şeması:
 {
@@ -800,6 +865,7 @@ JSON şeması:
   "meals": [
     {
       "name": "Etli Kuru Fasulye",
+      "meal_type": "lunch",
       "is_composite": true,
       "icon_key": "ic_food_meat",
       "quantity": 1.0,

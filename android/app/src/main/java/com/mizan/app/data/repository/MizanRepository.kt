@@ -205,6 +205,7 @@ class MizanRepository(
         useAi: Boolean? = null,
         isVoiceInput: Boolean = false,
         voiceAlternatives: List<String> = emptyList(),
+        autoDistributeMeals: Boolean = false,
     ): ParseMealResult = withContext(Dispatchers.IO) {
         if (_useRemoteServer.value) {
             try {
@@ -229,11 +230,12 @@ class MizanRepository(
         }
 
         // On-device hybrid pipeline:
-        // 1. Try built-in Turkish recipe DB + food catalog first (also checking Android STT N-best alternatives)
-        // 2. If anything is unrecognized, send to Gemini with phonetic Turkish dictation correction
-        // 3. Merge & return clean corrected text + editable meal preview
+        // 1. Try built-in Turkish recipe DB + food catalog first (with full-day meal-slot detection)
+        // 2. If anything is unrecognized — or full-day mode needs AI slot assignment — call Gemini
+        // 3. Merge & return clean corrected text + editable meal preview with per-meal slots
         val aiConfigured = directGeminiService.isConfigured()
-        var localResult = offlineStore.parseMealText(text)
+        var detailedLocal = offlineStore.parseMealTextDetailed(text)
+        var localResult = detailedLocal.result
         var localCorrectedFromNBest: String? = null
 
         // If primary voice transcript didn't match cleanly, check alternative STT hypotheses for a free exact catalog hit
@@ -242,9 +244,10 @@ class MizanRepository(
         ) {
             for (alt in voiceAlternatives) {
                 if (alt.equals(text.trim(), ignoreCase = true)) continue
-                val altRes = offlineStore.parseMealText(alt)
-                if (altRes.parsedMeals.isNotEmpty() && altRes.unrecognizedItems.isEmpty()) {
-                    localResult = altRes
+                val altDetailed = offlineStore.parseMealTextDetailed(alt)
+                if (altDetailed.result.parsedMeals.isNotEmpty() && altDetailed.result.unrecognizedItems.isEmpty()) {
+                    detailedLocal = altDetailed
+                    localResult = altDetailed.result
                     localCorrectedFromNBest = DirectGeminiService.resolveMeaningfulCorrection(text, alt)
                     break
                 }
@@ -253,8 +256,20 @@ class MizanRepository(
 
         val nothingMatched = localResult.parsedMeals.isEmpty()
         val hasUnknownParts = localResult.unrecognizedItems.isNotEmpty()
-        if (useAi == false || !aiConfigured || (!nothingMatched && !hasUnknownParts)) {
+        // In "Tüm Gün (Otomatik Dağıt)" mode, if the user didn't write explicit "sabah/öğlen/akşam" words,
+        // let Gemini see the whole day so it can distribute each food into the best meal slot.
+        val needsFullDayAiDistribution = autoDistributeMeals && !detailedLocal.hasExplicitSlotCues && localResult.parsedMeals.size >= 2
+
+        if (useAi == false || !aiConfigured || (!nothingMatched && !hasUnknownParts && !needsFullDayAiDistribution)) {
+            val resolvedLocalMeals = if (autoDistributeMeals) {
+                localResult.parsedMeals.map { m ->
+                    if (m.mealType != null) m else m.copy(mealType = offlineStore.inferMealTypeOffline(m))
+                }
+            } else {
+                localResult.parsedMeals
+            }
             return@withContext localResult.copy(
+                parsedMeals = resolvedLocalMeals,
                 geminiConfigured = aiConfigured,
                 correctedTextTr = localCorrectedFromNBest,
             )
@@ -265,31 +280,62 @@ class MizanRepository(
         val explicitRecipe = localResult.parsedMeals.singleOrNull()?.takeIf {
             it.isComposite &&
                 localResult.parserSource == "offline_deterministic" &&
+                !detailedLocal.hasExplicitSlotCues &&
                 (text.contains(':') || text.trim().endsWith(")"))
         }
-        // For voice dictation with unrecognized words, send the full utterance so Gemini has
-        // complete sentence context to repair phonetic STT errors (e.g. "derya soslu tavuk" -> "Tereyağlı soslu tavuk").
-        val sendWholeText = nothingMatched || (isVoiceInput && explicitRecipe == null)
-        val aiQuery = if (sendWholeText) text.trim() else localResult.unrecognizedItems.joinToString(", ")
+        val sendWholeText = nothingMatched ||
+            needsFullDayAiDistribution ||
+            (isVoiceInput && explicitRecipe == null)
+        val unknownWithSlots = detailedLocal.unrecognizedWithSlots
+        val distinctUnknownSlots = unknownWithSlots.mapNotNull { it.second }.distinct()
+        val aiShouldAssignSlots = autoDistributeMeals || detailedLocal.hasExplicitSlotCues || distinctUnknownSlots.isNotEmpty()
+        val aiQuery = if (sendWholeText) {
+            text.trim()
+        } else if (distinctUnknownSlots.isNotEmpty()) {
+            unknownWithSlots.joinToString("; ") { (seg, slot) ->
+                if (slot != null) "${slot.labelTr}: $seg" else seg
+            }
+        } else {
+            localResult.unrecognizedItems.joinToString(", ")
+        }
 
         val aiRes = directGeminiService.parseWithGemini(
             userText = aiQuery,
             bypassCache = false,
             isVoiceInput = isVoiceInput,
             voiceAlternatives = if (sendWholeText) voiceAlternatives else emptyList(),
+            autoDistributeMeals = aiShouldAssignSlots,
         )
         if (aiRes == null || aiRes.meals.isEmpty()) {
+            val fallbackLocalMeals = if (autoDistributeMeals) {
+                localResult.parsedMeals.map { m ->
+                    if (m.mealType != null) m else m.copy(mealType = offlineStore.inferMealTypeOffline(m))
+                }
+            } else {
+                localResult.parsedMeals
+            }
             return@withContext localResult.copy(
+                parsedMeals = fallbackLocalMeals,
                 geminiConfigured = true,
                 aiErrorTr = directGeminiService.lastFailureTr,
             )
+        }
+
+        val singleUnknownSlotHint = distinctUnknownSlots.singleOrNull()
+        val resolvedAiMeals = aiRes.meals.map { m ->
+            when {
+                m.mealType != null -> m
+                singleUnknownSlotHint != null -> m.copy(mealType = singleUnknownSlotHint)
+                autoDistributeMeals -> m.copy(mealType = offlineStore.inferMealTypeOffline(m))
+                else -> m
+            }
         }
 
         if (sendWholeText) {
             return@withContext ParseMealResult(
                 rawText = text.trim(),
                 parserSource = aiRes.source,
-                parsedMeals = aiRes.meals,
+                parsedMeals = resolvedAiMeals,
                 unrecognizedItems = emptyList(),
                 saved = false,
                 savedMealIds = emptyList(),
@@ -302,7 +348,7 @@ class MizanRepository(
 
         val unknownLabel = localResult.unrecognizedItems.joinToString(", ")
         val mergedMeals = if (explicitRecipe != null) {
-            val aiIngredients = aiRes.meals.flatMap { meal ->
+            val aiIngredients = resolvedAiMeals.flatMap { meal ->
                 if (meal.isComposite && meal.ingredients.isNotEmpty()) {
                     meal.ingredients
                 } else {
@@ -329,10 +375,23 @@ class MizanRepository(
                 )
             )
         } else {
-            localResult.parsedMeals + aiRes.meals
+            val resolvedLocal = if (autoDistributeMeals) {
+                localResult.parsedMeals.map { m ->
+                    if (m.mealType != null) m else m.copy(mealType = offlineStore.inferMealTypeOffline(m))
+                }
+            } else {
+                localResult.parsedMeals
+            }
+            resolvedLocal + resolvedAiMeals
         }
 
         val aiSourceLabel = if (aiRes.source == "ai_cache") "AI önbelleğinden" else "Gemini ile"
+        val distinctMergedSlots = mergedMeals.mapNotNull { it.mealType }.distinct()
+        val distributionSuffix = if (distinctMergedSlots.size >= 2) {
+            " Öğeler ${distinctMergedSlots.size} öğüne dağıtıldı (${distinctMergedSlots.joinToString(", ") { it.labelTr }})."
+        } else {
+            ""
+        }
         ParseMealResult(
             rawText = text.trim(),
             parserSource = "hybrid",
@@ -340,7 +399,7 @@ class MizanRepository(
             unrecognizedItems = emptyList(),
             saved = false,
             savedMealIds = emptyList(),
-            aiNoteTr = "Bilinen öğeler Mizan kataloğundan, katalogda olmayanlar ($unknownLabel) $aiSourceLabel hesaplandı.",
+            aiNoteTr = "Bilinen öğeler Mizan kataloğundan, katalogda olmayanlar ($unknownLabel) $aiSourceLabel hesaplandı.$distributionSuffix",
             geminiConfigured = true,
             aiUsage = aiRes.usage,
             correctedTextTr = aiRes.correctedTextTr,

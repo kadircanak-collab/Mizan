@@ -404,7 +404,7 @@ class PreferencesManager(context: Context) {
         private const val FILE_TEMPLATES = "mizan_templates_v1.json"
         private const val FILE_AI_CACHE = "mizan_ai_cache_v1.json"
 
-        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
         private val DEFAULT_PRECONFIGURED_GEMINI_KEY: String
             get() = BuildConfig.DEFAULT_GEMINI_API_KEY
     }
