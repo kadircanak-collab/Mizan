@@ -261,9 +261,11 @@ class MizanRepository(
         }
 
         // Explicit "Dish: ing1, ing2" recipe: keep the dish together and let Gemini fill in only
-        // the ingredients the catalog does not know.
+        // the ingredients the catalog does not know (never trigger for meal-slot headers like "Öğle yemeği: ...").
         val explicitRecipe = localResult.parsedMeals.singleOrNull()?.takeIf {
-            it.isComposite && (text.contains(':') || text.trim().endsWith(")"))
+            it.isComposite &&
+                localResult.parserSource == "offline_deterministic" &&
+                (text.contains(':') || text.trim().endsWith(")"))
         }
         // For voice dictation with unrecognized words, send the full utterance so Gemini has
         // complete sentence context to repair phonetic STT errors (e.g. "derya soslu tavuk" -> "Tereyağlı soslu tavuk").
@@ -330,6 +332,7 @@ class MizanRepository(
             localResult.parsedMeals + aiRes.meals
         }
 
+        val aiSourceLabel = if (aiRes.source == "ai_cache") "AI önbelleğinden" else "Gemini ile"
         ParseMealResult(
             rawText = text.trim(),
             parserSource = "hybrid",
@@ -337,7 +340,7 @@ class MizanRepository(
             unrecognizedItems = emptyList(),
             saved = false,
             savedMealIds = emptyList(),
-            aiNoteTr = "Bilinen malzemeler Mizan kataloğundan, katalogda olmayanlar ($unknownLabel) Gemini ile hesaplandı.",
+            aiNoteTr = "Bilinen öğeler Mizan kataloğundan, katalogda olmayanlar ($unknownLabel) $aiSourceLabel hesaplandı.",
             geminiConfigured = true,
             aiUsage = aiRes.usage,
             correctedTextTr = aiRes.correctedTextTr,

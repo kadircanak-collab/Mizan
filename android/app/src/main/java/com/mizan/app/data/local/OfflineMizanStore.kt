@@ -683,17 +683,26 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
             return ParseMealResult(cleaned, "offline_deterministic", emptyList(), emptyList(), false, emptyList())
         }
 
+        // Strip leading meal-time preambles like "Öğle yemeği: ..." so they are never treated as a single composite dish name
+        val withoutMealHeader = cleaned.replace(
+            Regex(
+                """^(?:(?:bugün|bugun|dün|dun)\s+)?(?:sabah|öğle|ogle|öğlen|oglen|akşam|aksam|gece|kahvaltı|kahvalti|ara\s+öğün|ara\s+ogun)(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin|da|de|ta|te)?\s*[:\-]\s*""",
+                RegexOption.IGNORE_CASE,
+            ),
+            "",
+        ).trim().ifEmpty { cleaned }
+
         // Detect explicit composite pattern: "Dish Name: ing1, ing2" or "Dish Name (ing1, ing2)"
-        val colonIdx = cleaned.indexOf(':')
+        val colonIdx = withoutMealHeader.indexOf(':')
         val parenRegex = Regex("""^(.+?)\s*\((.+)\)$""")
-        val parenMatch = parenRegex.find(cleaned)
+        val parenMatch = parenRegex.find(withoutMealHeader)
 
         val dishName: String?
         val body: String
         when {
             colonIdx in 2..60 -> {
-                dishName = cleaned.substring(0, colonIdx).trim()
-                body = cleaned.substring(colonIdx + 1).trim()
+                dishName = withoutMealHeader.substring(0, colonIdx).trim()
+                body = withoutMealHeader.substring(colonIdx + 1).trim()
             }
             parenMatch != null -> {
                 dishName = parenMatch.groupValues[1].trim()
@@ -701,14 +710,11 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
             }
             else -> {
                 dishName = null
-                body = cleaned
+                body = withoutMealHeader
             }
         }
 
-        val segments = body
-            .split(Regex("""(?<!\d),|,(?!\d)|[;\n]+|\s+ve\s+|\s*\+\s*""", RegexOption.IGNORE_CASE))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        val segments = splitMealSegments(body)
 
         if (dishName != null) {
             val matchedIngredients = mutableListOf<ParsedIngredientPreview>()
@@ -806,11 +812,62 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
         val remainingText: String,
     )
 
+    private fun splitMealSegments(rawBody: String): List<String> {
+        val primaryChunks = rawBody
+            .split(
+                Regex(
+                    """(?<!\d),|,(?!\d)|(?<!\d)\.(?=\s|$)|\.(?!\d)(?=\s|$)|[;\n]+|\s*\+\s*|\s+(?:ve|artı|arti|ayrıca|ayrica|bir\s+de|bi\s+de|yanında|yaninda|ile)\s+""",
+                    RegexOption.IGNORE_CASE,
+                )
+            )
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        val result = mutableListOf<String>()
+        for (chunk in primaryChunks) {
+            result.addAll(splitByRepeatedQuantityBoundaries(chunk))
+        }
+        return result
+    }
+
+    /**
+     * Splits natural Turkish / voice-dictated multi-item phrases that omit commas, e.g.
+     * "bir adet fasulye yemeği bir adet pilav bir adet pizza yedim" or
+     * "1 tabak kuru fasulye 1 tabak pilav 2 dilim pizza", while preserving trailing
+     * single-item quantities like "etli kuru fasulyeli yemekten bir tabak yedim".
+     */
+    private fun splitByRepeatedQuantityBoundaries(chunk: String): List<String> {
+        val matches = REPEATED_QTY_BOUNDARY_REGEX.findAll(chunk).toList()
+        if (matches.isEmpty()) return listOf(chunk)
+
+        val parts = mutableListOf<String>()
+        var cursor = 0
+        for (match in matches) {
+            val splitAt = match.range.first
+            val candidateLeft = chunk.substring(cursor, splitAt).trim()
+            if (candidateLeft.isNotEmpty() && containsNonQuantityWord(candidateLeft)) {
+                parts.add(candidateLeft)
+                cursor = splitAt
+            }
+        }
+        val tail = chunk.substring(cursor).trim()
+        if (tail.isNotEmpty()) parts.add(tail)
+        return if (parts.isEmpty()) listOf(chunk) else parts
+    }
+
+    private fun containsNonQuantityWord(text: String): Boolean {
+        val stripped = extractQtyAndUnit(text).remainingText
+        return stripped.any { it.isLetter() }
+    }
+
     private fun stripConversationalFillers(raw: String): String {
         var text = raw.trim()
         // Strip leading meal-time preambles
         text = text.replace(
-            Regex("""^(?:sabah|öğlen|oglen|akşam|aksam|kahvaltıda|kahvaltida|ara öğünde|ara ogunde|bugün|bugun)\s+""", RegexOption.IGNORE_CASE),
+            Regex(
+                """^(?:(?:bugün|bugun|dün|dun)\s+)?(?:sabah|öğle|ogle|öğlen|oglen|akşam|aksam|gece|kahvaltı|kahvalti|ara\s+öğün|ara\s+ogun)(?:\s+yemeği|\s+yemegi|\s+yemeğinde|\s+yemeginde|\s+için|\s+icin|da|de|ta|te)?\s+""",
+                RegexOption.IGNORE_CASE,
+            ),
             "",
         )
         // Strip trailing Turkish consumption verbs
@@ -992,7 +1049,9 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
             names.any { TurkishFormatter.normalizeTurkish(it) == norm }
         }?.let { return it }
 
-        // 2. Token-aware scoring (prevents 1-word generic aliases from hijacking novel regional dishes)
+        // 2. Strict token-coverage scoring: EVERY token in the segment must be accounted for
+        //    by the matched recipe so extra foods (e.g. "kuru fasulye pilav pizza") or custom
+        //    modifiers ("tereyağlı soslu ...") are NEVER silently swallowed instead of going to Gemini.
         var bestRecipe: TurkishRecipeSpec? = null
         var bestScore = 0
         for (recipe in TurkishRecipesCatalog.recipes) {
@@ -1000,11 +1059,11 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
             for (cand in candidates) {
                 val nc = TurkishFormatter.normalizeTurkish(cand)
                 val cTokens = nc.split(' ').filter { it.isNotBlank() }.toSet()
+                val extraTokens = qTokens - cTokens
                 val score = when {
                     nc == norm -> 100
-                    cTokens.size >= 2 && cTokens.all { it in qTokens } -> 82 + nc.length
-                    qTokens.size >= 2 && qTokens.all { it in cTokens } -> 75 + norm.length
-                    qTokens.size == 1 && cTokens.size == 1 && nc == norm -> 90
+                    extraTokens.isEmpty() && cTokens == qTokens -> 95
+                    extraTokens.isEmpty() && qTokens.size >= 2 && qTokens.all { it in cTokens } -> 75 + norm.length
                     else -> 0
                 }
                 if (score > bestScore) {
@@ -1049,7 +1108,8 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
                 food.aliases.any { TurkishFormatter.normalizeTurkish(it) == norm }
         }?.let { return it }
 
-        // Token-safe match (never lets 1-word generic alias like "corba" hijack "gaziantep beyran corbasi")
+        // Strict token-coverage match: never lets a known food swallow extra foods or modifiers
+        // in the same segment (e.g. "beyaz peynir pizza" or "tereyağlı soslu tavuk göğsü").
         var bestFood: FoodItem? = null
         var bestScore = 0
         for (food in foods) {
@@ -1057,11 +1117,12 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
             for (cand in candidates) {
                 val nc = TurkishFormatter.normalizeTurkish(cand)
                 val cTokens = nc.split(' ').filter { it.isNotBlank() }.toSet()
+                val extraTokens = qTokens - cTokens
                 val score = when {
                     nc == norm -> 100
-                    cTokens.size >= 2 && cTokens.all { it in qTokens } -> 80 + nc.length
-                    qTokens.size >= 2 && qTokens.all { it in cTokens } -> 72 + norm.length
-                    qTokens.size == 1 && cTokens.size >= 1 && nc.contains(norm) && norm.length >= 4 -> 62 + norm.length
+                    extraTokens.isEmpty() && cTokens == qTokens -> 95
+                    extraTokens.isEmpty() && qTokens.size >= 2 && qTokens.all { it in cTokens } -> 72 + norm.length
+                    qTokens.size == 1 && norm in cTokens && norm.length >= 4 && norm !in GENERIC_FOOD_MODIFIERS -> 65 + norm.length
                     else -> 0
                 }
                 if (score > bestScore) {
@@ -1070,7 +1131,7 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
                 }
             }
         }
-        return if (bestScore >= 62) bestFood else null
+        return if (bestScore >= 65) bestFood else null
     }
 
     private fun buildIngredient(food: FoodItem, quantity: Double, unit: String): MealIngredient {
@@ -1106,6 +1167,19 @@ class OfflineMizanStore(private val prefs: PreferencesManager? = null) {
         }
 
     companion object {
+        private val GENERIC_FOOD_MODIFIERS = setOf(
+            "beyaz", "siyah", "yesil", "kirmizi", "taze", "kuru", "tam", "yarim",
+            "yagli", "yagsiz", "haslanmis", "izgara", "sade", "tuzlu", "sekersiz",
+            "cig", "ev", "koy", "kasap", "sulu", "etli", "peynirli", "soslu",
+            "tereyagli", "sebzeli", "kiymali", "orta", "buyuk", "kucuk",
+            "yemek", "yemegi", "corba", "corbasi", "salata", "salatasi", "dana",
+        )
+
+        private val REPEATED_QTY_BOUNDARY_REGEX = Regex(
+            """(?<=\S)\s+(?=(?:(?:\d+(?:[.,]\d+)?(?:\s*(?:buçuk|bucuk))?|yarım|yarim|çeyrek|ceyrek|bir|iki|üç|uc|dört|dort|beş|bes|altı|alti|yedi|sekiz|dokuz|on)\s+(?:küçük\s+tabak|kucuk\s+tabak|büyük\s+tabak|buyuk\s+tabak|çukur\s+tabak|cukur\s+tabak|orta\s+tabak|yemek\s+kaşığı|yemek\s+kasigi|tatlı\s+kaşığı|tatli\s+kasigi|çay\s+kaşığı|cay\s+kasigi|su\s+bardağı|su\s+bardagi|bardak|tabak|kepçe|kepce|kase|porsiyon|dilim|fincan|adet|tane|gram|gr|yk|tk|g|ml)|\d+(?:[.,]\d+)?(?:gram|gr|g|ml))\s+(?!(?:yedim|içtim|ictim|tükettim|tukettim|aldım|aldim|yaptım|yaptim|hazırladım|hazirladim|oldu|var|kadar)(?:\s|$|\.))(?=\S))""",
+            RegexOption.IGNORE_CASE,
+        )
+
         private fun starterTurkishFoods(): List<FoodItem> = listOf(
             FoodItem(
                 id = 1, nameTr = "Yumurta", aliases = listOf("haşlanmış yumurta", "yumurta", "bütün yumurta"),

@@ -204,6 +204,45 @@ class OfflineMizanStoreTest {
     }
 
     @Test
+    fun `multi-item meal without commas never drops unknown items or blocks Gemini fallback`() {
+        // Exact user bug scenario: keyboard dictation without commas
+        val noComma = store.parseMealText("bir adet fasulye yemeği bir adet pilav bir adet pizza yedim")
+        assertEquals(2, noComma.parsedMeals.size)
+        assertEquals("Etli Kuru Fasulye", noComma.parsedMeals[0].name)
+        assertEquals("Tereyağlı Pirinç Pilavı", noComma.parsedMeals[1].name)
+        assertEquals(1, noComma.unrecognizedItems.size)
+        assertTrue(noComma.unrecognizedItems[0].contains("pizza", ignoreCase = true))
+
+        // Numeric quantities without commas
+        val numericNoComma = store.parseMealText("1 tabak kuru fasulye 1 tabak pilav 2 dilim pizza")
+        assertEquals(2, numericNoComma.parsedMeals.size)
+        assertEquals(1, numericNoComma.unrecognizedItems.size)
+        assertEquals("2 dilim pizza", numericNoComma.unrecognizedItems[0])
+
+        // Natural Turkish connectors ("yanında", "bir de")
+        val connectors = store.parseMealText("bir tabak kuru fasulye yanında pilav bir de pizza yedim")
+        assertEquals(2, connectors.parsedMeals.size)
+        assertEquals(1, connectors.unrecognizedItems.size)
+        assertTrue(connectors.unrecognizedItems[0].contains("pizza", ignoreCase = true))
+
+        // Meal-slot colon header ("Öğle yemeği: ...") must split normal items instead of collapsing
+        val mealHeader = store.parseMealText("Öğle yemeği: 1 tabak kuru fasulye, 1 tabak pilav, 1 dilim pizza")
+        assertEquals(2, mealHeader.parsedMeals.size)
+        assertEquals(1, mealHeader.unrecognizedItems.size)
+        assertEquals("1 dilim pizza", mealHeader.unrecognizedItems[0])
+
+        // Completely unseparated multi-food phrase without quantities: MUST NOT be hijacked by kuru fasulye alone
+        val unseparated = store.parseMealText("kuru fasulye pilav pizza")
+        assertTrue(unseparated.parsedMeals.isEmpty())
+        assertEquals(listOf("kuru fasulye pilav pizza"), unseparated.unrecognizedItems)
+
+        // Modified dish ("tereyağlı soslu tavuk göğsü") MUST NOT be hijacked as plain grilled chicken
+        val modified = store.parseMealText("tereyağlı soslu tavuk göğsü")
+        assertTrue(modified.parsedMeals.isEmpty())
+        assertEquals(listOf("tereyağlı soslu tavuk göğsü"), modified.unrecognizedItems)
+    }
+
+    @Test
     fun `custom AI composite meal saves ingredients without foodItemId`() {
         val aiNutrition = com.mizan.app.domain.model.NutritionTotals(
             calories = 487.0,
